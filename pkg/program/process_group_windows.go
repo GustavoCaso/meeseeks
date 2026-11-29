@@ -212,6 +212,13 @@ func (g *platformGroup) attach(process *os.Process) error {
 	return nil
 }
 
+// stoppedByTermination reports whether a failed exit followed a stop meeseeks
+// requested. Windows has no signals, so a process ended by CTRL_BREAK or by its
+// job only reports an exit status.
+func stoppedByTermination(_ *exec.ExitError, requested bool) bool {
+	return requested
+}
+
 // terminate sends CTRL_BREAK when possible. Without a shared console, such as
 // under the detached daemon, no graceful signal exists, so it kills the tree.
 func (g *platformGroup) terminate() error {

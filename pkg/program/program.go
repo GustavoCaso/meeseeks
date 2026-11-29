@@ -15,7 +15,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -938,13 +937,9 @@ func (p *program) monitorProcess(done chan struct{}) {
 	if err != nil {
 		p.state = StateError
 		callbackState = StateError
-		var exitError *exec.ExitError
-		if errors.As(err, &exitError) {
-			status, _ := exitError.Sys().(syscall.WaitStatus)
-			if status.Signaled() {
-				p.state = StateCancelled
-				callbackState = StateCancelled
-			}
+		if group.stopped(err) {
+			p.state = StateCancelled
+			callbackState = StateCancelled
 		}
 		p.writeOutput(err.Error(), true)
 		callbackErr = err

@@ -50,6 +50,13 @@ func isClosedPipeError(err error) bool {
 	return errors.Is(err, syscall.EPIPE)
 }
 
+// stoppedByTermination reports whether the leader was ended by a signal. A
+// program that handles SIGTERM and exits with a status was not.
+func stoppedByTermination(exitErr *exec.ExitError, _ bool) bool {
+	status, _ := exitErr.Sys().(syscall.WaitStatus)
+	return status.Signaled()
+}
+
 func (g *platformGroup) terminate() error {
 	return g.signal(syscall.SIGTERM)
 }
