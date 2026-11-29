@@ -12,14 +12,20 @@ import (
 )
 
 // startGroupLeader runs a script as the leader of a new process group, the way
-// programs run, and reaps it so an exit is observable.
+// programs run, and reaps it so an exit is observable. The script's stdin stays
+// open until the identity is read, so a script that should exit must wait for
+// EOF first. Otherwise it could be reaped before its start time is known.
 func startGroupLeader(t *testing.T, script string) (ProcessIdentity, <-chan struct{}) {
 	t.Helper()
 
 	// Not tied to a context, because the code under test must stop it.
 	cmd := exec.Command("sh", "-c", script)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatalf("open stdin: %v", err)
+	}
+	if err = cmd.Start(); err != nil {
 		t.Fatalf("start process: %v", err)
 	}
 
@@ -37,6 +43,7 @@ func startGroupLeader(t *testing.T, script string) (ProcessIdentity, <-chan stru
 	if err != nil {
 		t.Fatalf("processStartTime() error = %v", err)
 	}
+	_ = stdin.Close()
 	return ProcessIdentity{
 		PID:       cmd.Process.Pid,
 		StartTime: startTime,
@@ -124,7 +131,7 @@ func TestTerminateOrphan_RefusesPIDsThatWouldSignalOtherProcesses(t *testing.T) 
 func TestTerminateOrphan_IgnoresProcessAlreadyGone(t *testing.T) {
 	t.Parallel()
 
-	id, exited := startGroupLeader(t, "exit 0")
+	id, exited := startGroupLeader(t, "read _")
 	waitForExit(t, exited)
 
 	if err := TerminateOrphan(id); err != nil {
