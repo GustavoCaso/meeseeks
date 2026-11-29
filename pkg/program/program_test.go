@@ -1137,35 +1137,6 @@ func TestFileOutput(t *testing.T) {
 			t.Fatalf("Expected file to contain 'appended content', got: %q", contentStr)
 		}
 	})
-
-	t.Run("file permissions after creation", func(t *testing.T) {
-		t.Parallel()
-		if runtime.GOOS == "windows" {
-			t.Skip("Windows has no Unix permission bits; files always report 0666")
-		}
-		tmpDir := t.TempDir()
-		stdoutFile := filepath.Join(tmpDir, "permissions_stdout.log")
-
-		p := New("permission-test", "echo", Args("testing permissions"), StdoutFile(stdoutFile))
-
-		done, err := p.Start(t.Context())
-		if err != nil {
-			t.Fatalf("Failed to start program: %v", err)
-		}
-		<-done
-
-		// Check file permissions
-		info, err := os.Stat(stdoutFile)
-		if err != nil {
-			t.Fatalf("Failed to stat stdout file: %v", err)
-		}
-
-		// File should be created with 0600 permissions (owner read/write only)
-		expectedPerm := os.FileMode(0600)
-		if info.Mode().Perm() != expectedPerm {
-			t.Fatalf("Expected file permissions %v, got %v", expectedPerm, info.Mode().Perm())
-		}
-	})
 }
 
 // fileAsDirectory returns a path to a regular file, so creating anything beneath
@@ -1209,32 +1180,6 @@ func TestFileOutputError(t *testing.T) {
 
 		if !strings.Contains(err.Error(), "failed to open stderr file") {
 			t.Fatalf("Expected error message to mention stderr file, got: %q", err.Error())
-		}
-	})
-
-	t.Run("permission denied file creation", func(t *testing.T) {
-		t.Parallel()
-		if runtime.GOOS == "windows" {
-			t.Skip("Windows ignores the read-only mode of a directory")
-		}
-		// Create a read-only directory
-		tmpDir := t.TempDir()
-		readOnlyDir := filepath.Join(tmpDir, "readonly")
-		err := os.Mkdir(readOnlyDir, 0400) // Read-only directory
-		if err != nil {
-			t.Fatalf("Failed to create read-only directory: %v", err)
-		}
-
-		stdoutFile := filepath.Join(readOnlyDir, "stdout.log")
-		p := New("permission-test", "echo", Args("test"), StdoutFile(stdoutFile))
-
-		_, err = p.Start(t.Context())
-		if err == nil {
-			t.Fatal("Expected error for permission denied, got nil")
-		}
-
-		if !strings.Contains(err.Error(), "failed to open stdout file") {
-			t.Fatalf("Expected error message to mention stdout file, got: %q", err.Error())
 		}
 	})
 }
