@@ -33,14 +33,19 @@ jobs:
       with:
         go-version: '1.26'
         check-latest: true
-    - name: Build
-      run: go build ./...
-    - name: Build binary
-      run: go build -o meeseeks.exe ./cmd/meeseeks
-    # vet type-checks every package and its tests, so tests that cannot
-    # compile on Windows fail here even though most of them are not run.
-    - name: Compile tests
+    - name: Vet
       run: go vet ./...
-    # The wider suite depends on Unix tools such as bash and sleep.
-    - name: Run process tree tests
-      run: go test ./pkg/program -run 'TestWindows' -v -count=1
+    # The suite runs Unix tools such as sh, bash, sleep and echo. Git for
+    # Windows ships them in usr\bin, which is not on PATH by default.
+    - name: Add Git Unix tools to PATH
+      shell: pwsh
+      run: Add-Content -Path $env:GITHUB_PATH -Value "$env:ProgramFiles\Git\usr\bin"
+    - name: Show resolved Unix tools
+      shell: pwsh
+      run: |
+        foreach ($tool in 'sh', 'bash', 'sleep', 'echo', 'cat', 'true', 'seq', 'ls', 'printf') {
+          Get-Command $tool -All -ErrorAction SilentlyContinue |
+            Select-Object -First 3 -Property Name, Source
+        }
+    - name: Run tests
+      run: go test ./... -count=1 -timeout 20m
