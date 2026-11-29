@@ -159,15 +159,16 @@ func processStartTime(pid int) (uint64, error) {
 }
 
 // jobName derives a job's name from its leader's identity, so a restarted
-// daemon can reopen the job of a process left behind by a crash.
+// daemon can reopen the job of a process left behind by a crash. See keepJobName
+// for what makes the name outlive the daemon.
 func jobName(pid int, startTime uint64) (*uint16, error) {
 	return windows.UTF16PtrFromString(fmt.Sprintf(`Local\meeseeks-%d-%d`, pid, startTime))
 }
 
 // terminateOrphanGroup kills the process tree through its named job. Windows
 // has no graceful signal without a shared console, so KillGrace does not apply.
-// CreateJobObject opens the job if it exists. If attaching failed originally
-// the new job is empty, so the leader is also killed directly.
+// CreateJobObject opens the job if it exists. If attaching or keeping its name
+// failed originally the new job is empty, so the leader is also killed directly.
 func terminateOrphanGroup(id ProcessIdentity) error {
 	if name, err := jobName(id.PID, id.StartTime); err == nil {
 		if job, jobErr := windows.CreateJobObject(nil, name); jobErr == nil {
@@ -207,7 +208,7 @@ func (g *platformGroup) attach(process *os.Process) error {
 	}
 
 	handle, err := windows.OpenProcess(
-		windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE,
+		windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE|windows.PROCESS_DUP_HANDLE,
 		false,
 		uint32(process.Pid), //nolint:gosec // Windows process IDs are DWORD values
 	)
@@ -224,6 +225,10 @@ func (g *platformGroup) attach(process *os.Process) error {
 
 	g.job = job
 
+	// Without it only the leader can be stopped after a daemon crash, so a
+	// failure does not break the run.
+	_ = keepJobName(job, handle)
+
 	// Without it a reused PID can only collide with the group, never break the
 	// run, so a failure is ignored.
 	g.leader, _ = windows.OpenProcess(
@@ -232,6 +237,24 @@ func (g *platformGroup) attach(process *os.Process) error {
 		uint32(process.Pid), //nolint:gosec // Windows process IDs are DWORD values
 	)
 	return nil
+}
+
+// keepJobName gives the leader its own handle to the job. Windows removes a
+// named object's name when its last handle closes, even while processes still
+// belong to it, so without this the name would disappear with the daemon. The
+// leader must be alive for an orphan to be recovered, so its handle lasts as
+// long as the name is needed. The handle only allows waiting, so a program
+// cannot use it to control its job.
+func keepJobName(job, leader windows.Handle) error {
+	return windows.DuplicateHandle(
+		windows.CurrentProcess(),
+		job,
+		leader,
+		nil,
+		windows.SYNCHRONIZE,
+		false,
+		0,
+	)
 }
 
 // stoppedByTermination reports whether a failed exit followed a stop meeseeks
