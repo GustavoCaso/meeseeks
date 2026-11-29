@@ -227,7 +227,7 @@ func (g *platformGroup) attach(process *os.Process) error {
 
 	// Without it only the leader can be stopped after a daemon crash, so a
 	// failure does not break the run.
-	// _ = keepJobName(job, handle)
+	_ = keepJobName(job, handle)
 
 	// Without it a reused PID can only collide with the group, never break the
 	// run, so a failure is ignored.
