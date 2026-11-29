@@ -947,10 +947,12 @@ func TestMeeseek_WaitWithIntervalPrograms_Stop(t *testing.T) {
 					program.Interval(50*time.Millisecond),
 				),
 			},
-			stopProgram:        "interval1",
-			stopAfter:          100 * time.Millisecond,
-			stopTimeout:        1 * time.Second,
-			waitAfterStop:      200 * time.Millisecond,
+			stopProgram: "interval1",
+			stopAfter:   100 * time.Millisecond,
+			stopTimeout: 1 * time.Second,
+			// Stop can use its whole timeout. The bound is generous because a
+			// passing run returns as soon as Wait does.
+			waitAfterStop:      3 * time.Second,
 			expectWaitToReturn: true,
 		},
 		{
@@ -1338,9 +1340,13 @@ func TestMeeseekReload(t *testing.T) {
 
 			// Start and capture statistics if needed
 			m.Start(ctx)
-			time.Sleep(200 * time.Millisecond) // Let programs execute
 
 			if tt.verifyStatisticsPreserved {
+				// Process startup is slower on some platforms, so wait for the
+				// run instead of sleeping a fixed time.
+				waitForStatistic(t, m, tt.preservedProgramName, func(s Statistics) bool {
+					return s.Successful > 0
+				})
 				oldStats = m.Statistics()
 				var exists bool
 				preservedOldStats, exists = oldStats[tt.preservedProgramName]
