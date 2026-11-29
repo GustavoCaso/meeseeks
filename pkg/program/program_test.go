@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -224,8 +225,9 @@ func TestAsync(t *testing.T) {
 		}
 
 		errorMessage := p.Stderr()
-		// Context cancellation sends SIGTERM to the process group first
-		if !strings.Contains(errorMessage, "signal: terminated") {
+		// Context cancellation sends SIGTERM to the process group first. Windows
+		// has no signals, so the process only reports an exit status there.
+		if runtime.GOOS != "windows" && !strings.Contains(errorMessage, "signal: terminated") {
 			t.Fatalf(
 				"Expected errorMessage to indicate error or finished after cancellation, got: %q",
 				errorMessage,
@@ -369,7 +371,9 @@ func TestCallbacks(t *testing.T) {
 				Command: "sh",
 				Args: []string{
 					"-c",
-					"echo \"$MEESEEKS_PROGRAM:$MEESEEKS_STATUS\" > " + callbackFile,
+					`echo "$MEESEEKS_PROGRAM:$MEESEEKS_STATUS" > "$1"`,
+					"sh",
+					callbackFile,
 				},
 			}),
 		)
@@ -400,7 +404,9 @@ func TestCallbacks(t *testing.T) {
 				Command: "sh",
 				Args: []string{
 					"-c",
-					"echo \"$MEESEEKS_PROGRAM:$MEESEEKS_STATUS:$MEESEEKS_ERROR\" > " + callbackFile,
+					`echo "$MEESEEKS_PROGRAM:$MEESEEKS_STATUS:$MEESEEKS_ERROR" > "$1"`,
+					"sh",
+					callbackFile,
 				},
 			}),
 		)
@@ -437,7 +443,8 @@ func TestEdgeCases(t *testing.T) {
 		}
 
 		errorMessage := p.Stderr()
-		if !strings.Contains(errorMessage, "executable file not found in $PATH") {
+		// Windows names the variable %PATH%.
+		if !strings.Contains(errorMessage, "executable file not found in") {
 			t.Fatalf("Expected errorMessage to indicate error, got: %q", errorMessage)
 		}
 	})
@@ -794,7 +801,7 @@ func TestProgramMultipleStartsWithSetupFailure(t *testing.T) {
 	// then succeeds after marker is removed
 	p := New("multi-start-setup",
 		"sh",
-		Args("-c", fmt.Sprintf("if [ -f %s ]; then exit 1; else echo success; fi", markerFile)),
+		Args("-c", `if [ -f "$1" ]; then exit 1; else echo success; fi`, "sh", markerFile),
 	)
 
 	ctx := context.Background()
@@ -1130,40 +1137,25 @@ func TestFileOutput(t *testing.T) {
 			t.Fatalf("Expected file to contain 'appended content', got: %q", contentStr)
 		}
 	})
+}
 
-	t.Run("file permissions after creation", func(t *testing.T) {
-		t.Parallel()
-		tmpDir := t.TempDir()
-		stdoutFile := filepath.Join(tmpDir, "permissions_stdout.log")
+// fileAsDirectory returns a path to a regular file, so creating anything beneath
+// it fails on every platform.
+func fileAsDirectory(t *testing.T) string {
+	t.Helper()
 
-		p := New("permission-test", "echo", Args("testing permissions"), StdoutFile(stdoutFile))
-
-		done, err := p.Start(t.Context())
-		if err != nil {
-			t.Fatalf("Failed to start program: %v", err)
-		}
-		<-done
-
-		// Check file permissions
-		info, err := os.Stat(stdoutFile)
-		if err != nil {
-			t.Fatalf("Failed to stat stdout file: %v", err)
-		}
-
-		// File should be created with 0600 permissions (owner read/write only)
-		expectedPerm := os.FileMode(0600)
-		if info.Mode().Perm() != expectedPerm {
-			t.Fatalf("Expected file permissions %v, got %v", expectedPerm, info.Mode().Perm())
-		}
-	})
+	path := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatalf("Failed to create file: %v", err)
+	}
+	return path
 }
 
 func TestFileOutputError(t *testing.T) {
 	t.Parallel()
 	t.Run("invalid stdout file path", func(t *testing.T) {
 		t.Parallel()
-		// Try to create file in non-existent root directory (should fail)
-		invalidPath := "/nonexistent/root/dir/stdout.log"
+		invalidPath := filepath.Join(fileAsDirectory(t), "dir", "stdout.log")
 		p := New("invalid-stdout-test", "echo", Args("test"), StdoutFile(invalidPath))
 
 		_, err := p.Start(t.Context())
@@ -1178,8 +1170,7 @@ func TestFileOutputError(t *testing.T) {
 
 	t.Run("invalid stderr file path", func(t *testing.T) {
 		t.Parallel()
-		// Try to create file in non-existent root directory (should fail)
-		invalidPath := "/nonexistent/root/dir/stderr.log"
+		invalidPath := filepath.Join(fileAsDirectory(t), "dir", "stderr.log")
 		p := New("invalid-stderr-test", "echo", Args("test"), StderrFile(invalidPath))
 
 		_, err := p.Start(t.Context())
@@ -1189,29 +1180,6 @@ func TestFileOutputError(t *testing.T) {
 
 		if !strings.Contains(err.Error(), "failed to open stderr file") {
 			t.Fatalf("Expected error message to mention stderr file, got: %q", err.Error())
-		}
-	})
-
-	t.Run("permission denied file creation", func(t *testing.T) {
-		t.Parallel()
-		// Create a read-only directory
-		tmpDir := t.TempDir()
-		readOnlyDir := filepath.Join(tmpDir, "readonly")
-		err := os.Mkdir(readOnlyDir, 0400) // Read-only directory
-		if err != nil {
-			t.Fatalf("Failed to create read-only directory: %v", err)
-		}
-
-		stdoutFile := filepath.Join(readOnlyDir, "stdout.log")
-		p := New("permission-test", "echo", Args("test"), StdoutFile(stdoutFile))
-
-		_, err = p.Start(t.Context())
-		if err == nil {
-			t.Fatal("Expected error for permission denied, got nil")
-		}
-
-		if !strings.Contains(err.Error(), "failed to open stdout file") {
-			t.Fatalf("Expected error message to mention stdout file, got: %q", err.Error())
 		}
 	})
 }

@@ -1,5 +1,3 @@
-//go:build windows
-
 package program
 
 import (
@@ -87,7 +85,7 @@ func openWindowsChild(t *testing.T, pidFile string) windows.Handle {
 			pid, convErr := strconv.ParseUint(strings.TrimSpace(string(data)), 10, 32)
 			if convErr == nil && pid > 0 {
 				handle, openErr := windows.OpenProcess(
-					windows.SYNCHRONIZE|windows.PROCESS_TERMINATE,
+					windows.SYNCHRONIZE|windows.PROCESS_TERMINATE|windows.PROCESS_QUERY_LIMITED_INFORMATION,
 					false,
 					uint32(pid),
 				)
@@ -168,6 +166,10 @@ func TestWindowsJob_NaturalExitKeepsBackgroundProcess(t *testing.T) {
 		t.Fatalf("State() = %s, want finished", StateToString[p.State()])
 	}
 	if windowsProcessExited(t, child, 0) {
-		t.Fatal("background process should survive a natural exit")
+		// The exit code tells what ended it: 0xC000013A is CTRL_BREAK, and
+		// jobTerminatedExitCode is a job kill.
+		var code uint32
+		_ = windows.GetExitCodeProcess(child, &code)
+		t.Fatalf("background process should survive a natural exit, exit code %#x", code)
 	}
 }

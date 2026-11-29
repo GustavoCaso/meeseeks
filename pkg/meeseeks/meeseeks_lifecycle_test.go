@@ -66,6 +66,21 @@ func waitForRuns(t *testing.T, runsFile string, want int) {
 	t.Fatalf("program ran %d times, want at least %d", countRuns(t, runsFile), want)
 }
 
+// waitForStatistic polls a program's statistics until done accepts them.
+func waitForStatistic(t *testing.T, m Meeseek, name string, done func(Statistics) bool) {
+	t.Helper()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if stats, err := m.Statistic(name); err == nil && done(stats) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	stats, err := m.Statistic(name)
+	t.Fatalf("statistics of %s never reached the expected state: %+v (error: %v)", name, stats, err)
+}
+
 func shutdownOnCleanup(t *testing.T, m Meeseek) {
 	t.Helper()
 	t.Cleanup(func() { _ = m.Shutdown(2 * time.Second) })

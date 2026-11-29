@@ -1,5 +1,3 @@
-//go:build windows
-
 package program
 
 import (
@@ -8,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -16,12 +15,23 @@ import (
 // jobTerminatedExitCode is the exit code of processes killed through the job.
 const jobTerminatedExitCode = 1
 
+// releasePollInterval is how often a closed group checks whether processes it
+// left running have ended.
+const releasePollInterval = time.Second
+
 // platformGroup tracks a program's process tree with a Job Object. The job is
 // deliberately not KILL_ON_JOB_CLOSE, so background processes survive a natural
 // exit as they do on Unix.
+//
+// A console process group ID is its leader's PID, and Windows reuses a PID once
+// no handle to the process remains. Descendants that outlive the leader keep its
+// group ID, so CTRL_BREAK sent to a new program that received the same PID would
+// reach them too. leader keeps the PID reserved until the job is empty, as POSIX
+// does for a process group with live members.
 type platformGroup struct {
 	process *os.Process
 	job     windows.Handle
+	leader  windows.Handle
 }
 
 // jobBasicAccounting mirrors JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, which
@@ -110,13 +120,17 @@ func isClosedPipeError(err error) bool {
 
 // alive reports whether the job still has running processes.
 func (g *platformGroup) alive() bool {
-	if g.job == 0 {
+	return jobActive(g.job)
+}
+
+func jobActive(job windows.Handle) bool {
+	if job == 0 {
 		return false
 	}
 
 	var info jobBasicAccounting
 	err := windows.QueryInformationJobObject(
-		g.job,
+		job,
 		windows.JobObjectBasicAccountingInformation,
 		uintptr(unsafe.Pointer(&info)),
 		uint32(unsafe.Sizeof(info)),
@@ -209,7 +223,22 @@ func (g *platformGroup) attach(process *os.Process) error {
 	}
 
 	g.job = job
+
+	// Without it a reused PID can only collide with the group, never break the
+	// run, so a failure is ignored.
+	g.leader, _ = windows.OpenProcess(
+		windows.SYNCHRONIZE,
+		false,
+		uint32(process.Pid), //nolint:gosec // Windows process IDs are DWORD values
+	)
 	return nil
+}
+
+// stoppedByTermination reports whether a failed exit followed a stop meeseeks
+// requested. Windows has no signals, so a process ended by CTRL_BREAK or by its
+// job only reports an exit status.
+func stoppedByTermination(_ *exec.ExitError, requested bool) bool {
+	return requested
 }
 
 // terminate sends CTRL_BREAK when possible. Without a shared console, such as
@@ -234,9 +263,30 @@ func (g *platformGroup) kill() error {
 	return g.process.Kill()
 }
 
+// close stops tracking the group. Processes left running, such as background
+// processes after a natural exit, keep the job and the leader's PID reserved
+// until they end.
 func (g *platformGroup) close() {
-	if g.job != 0 {
-		_ = windows.CloseHandle(g.job)
-		g.job = 0
+	job, leader := g.job, g.leader
+	g.job, g.leader = 0, 0
+
+	if !jobActive(job) {
+		releaseHandles(job, leader)
+		return
+	}
+
+	go func() {
+		for jobActive(job) {
+			time.Sleep(releasePollInterval)
+		}
+		releaseHandles(job, leader)
+	}()
+}
+
+func releaseHandles(handles ...windows.Handle) {
+	for _, handle := range handles {
+		if handle != 0 {
+			_ = windows.CloseHandle(handle)
+		}
 	}
 }

@@ -172,7 +172,11 @@ func TestCreateProgramFromConfig_CallbackCommands(t *testing.T) {
 		OnSuccessCallback: "sh",
 		OnSuccessCallbackArgs: []string{
 			"-c",
-			"echo \"$MEESEEKS_PROGRAM:$MEESEEKS_STATUS\" > " + successFile,
+			// The path is an argument, because sh strips the backslashes of a
+			// Windows path written into the script.
+			`echo "$MEESEEKS_PROGRAM:$MEESEEKS_STATUS" > "$1"`,
+			"sh",
+			successFile,
 		},
 	}
 
@@ -217,7 +221,9 @@ func TestCreateProgramFromConfig_CallbackCommands_FailingCallback(t *testing.T) 
 		OnSuccessCallbackArgs: []string{
 			"-u",
 			"-c",
-			"echo \"$UNDEFINED_VAR\" > " + successFile,
+			`echo "$UNDEFINED_VAR" > "$1"`,
+			"sh",
+			successFile,
 		},
 	}
 

@@ -467,7 +467,7 @@ func TestMeeseek_StatisticsWithOutput(t *testing.T) {
 		{
 			name:            "program with multiline output",
 			programCmd:      "printf",
-			programArgs:     []string{"line1\nline2\nline3"},
+			programArgs:     []string{`line1\nline2\nline3`},
 			expectOutput:    true,
 			expectMultiline: true,
 		},
@@ -947,10 +947,12 @@ func TestMeeseek_WaitWithIntervalPrograms_Stop(t *testing.T) {
 					program.Interval(50*time.Millisecond),
 				),
 			},
-			stopProgram:        "interval1",
-			stopAfter:          100 * time.Millisecond,
-			stopTimeout:        1 * time.Second,
-			waitAfterStop:      200 * time.Millisecond,
+			stopProgram: "interval1",
+			stopAfter:   100 * time.Millisecond,
+			stopTimeout: 1 * time.Second,
+			// Stop can use its whole timeout. The bound is generous because a
+			// passing run returns as soon as Wait does.
+			waitAfterStop:      3 * time.Second,
 			expectWaitToReturn: true,
 		},
 		{
@@ -1338,9 +1340,13 @@ func TestMeeseekReload(t *testing.T) {
 
 			// Start and capture statistics if needed
 			m.Start(ctx)
-			time.Sleep(200 * time.Millisecond) // Let programs execute
 
 			if tt.verifyStatisticsPreserved {
+				// Process startup is slower on some platforms, so wait for the
+				// run instead of sleeping a fixed time.
+				waitForStatistic(t, m, tt.preservedProgramName, func(s Statistics) bool {
+					return s.Successful > 0
+				})
 				oldStats = m.Statistics()
 				var exists bool
 				preservedOldStats, exists = oldStats[tt.preservedProgramName]
@@ -1782,11 +1788,11 @@ func TestMeeseekRetry_CallbacksAreNotDuplicatedByRetries(t *testing.T) {
 			program.RetryCount(3),
 			program.OnFailure(&program.Callback{
 				Command: "sh",
-				Args:    []string{"-c", "echo called >> " + failureFile},
+				Args:    []string{"-c", `echo called >> "$1"`, "sh", failureFile},
 			}),
 			program.OnSuccess(&program.Callback{
 				Command: "sh",
-				Args:    []string{"-c", "echo called >> " + successFile},
+				Args:    []string{"-c", `echo called >> "$1"`, "sh", successFile},
 			}),
 		)
 
@@ -1827,21 +1833,19 @@ func TestMeeseekRetry_CallbacksAreNotDuplicatedByRetries(t *testing.T) {
 			"sh",
 			program.Args(
 				"-c",
-				fmt.Sprintf(
-					"if [ -f %s ]; then rm %s; exit 1; else exit 0; fi",
-					markerFile,
-					markerFile,
-				),
+				`if [ -f "$1" ]; then rm "$1"; exit 1; else exit 0; fi`,
+				"sh",
+				markerFile,
 			),
 			program.RetryCount(3),
 			program.RetryDelay(10*time.Millisecond),
 			program.OnFailure(&program.Callback{
 				Command: "sh",
-				Args:    []string{"-c", "echo called >> " + failureFile},
+				Args:    []string{"-c", `echo called >> "$1"`, "sh", failureFile},
 			}),
 			program.OnSuccess(&program.Callback{
 				Command: "sh",
-				Args:    []string{"-c", "echo called >> " + successFile},
+				Args:    []string{"-c", `echo called >> "$1"`, "sh", successFile},
 			}),
 		)
 
@@ -1896,11 +1900,9 @@ func TestMeeseek_RetryEventualSuccess(t *testing.T) {
 		"sh",
 		program.Args(
 			"-c",
-			fmt.Sprintf(
-				"if [ -f %s ]; then rm %s; exit 1; else exit 0; fi",
-				markerFile,
-				markerFile,
-			),
+			`if [ -f "$1" ]; then rm "$1"; exit 1; else exit 0; fi`,
+			"sh",
+			markerFile,
 		),
 		program.RetryCount(3),
 		program.RetryDelay(10*time.Millisecond),

@@ -49,11 +49,13 @@ type processGroup struct {
 	mu          sync.Mutex
 	platform    platformGroup
 	terminating bool
-	exited      bool // The leader has exited, but may not be reaped yet.
-	closed      bool // The group must not be signaled again.
-	cancelErr   error
-	killTimer   *time.Timer
-	killAt      time.Time
+	// stopRequested records that a termination or kill reached the group.
+	stopRequested bool
+	exited        bool // The leader has exited, but may not be reaped yet.
+	closed        bool // The group must not be signaled again.
+	cancelErr     error
+	killTimer     *time.Timer
+	killAt        time.Time
 }
 
 func newProcessGroup(ctx context.Context, cmd *exec.Cmd, grace time.Duration) *processGroup {
@@ -152,6 +154,7 @@ func (g *processGroup) terminate(grace time.Duration) error {
 	}
 
 	g.terminating = true
+	g.stopRequested = true
 	g.killAt = killAt
 	g.killTimer = time.AfterFunc(grace, func() { _ = g.kill() })
 	return nil
@@ -166,7 +169,24 @@ func (g *processGroup) kill() error {
 	if g.closed {
 		return os.ErrProcessDone
 	}
-	return g.platform.kill()
+	err := g.platform.kill()
+	if err == nil {
+		g.stopRequested = true
+	}
+	return err
+}
+
+// stopped reports whether the run failed because the group was terminated,
+// rather than because the program failed on its own.
+func (g *processGroup) stopped(err error) bool {
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		return false
+	}
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return stoppedByTermination(exitErr, g.stopRequested)
 }
 
 // killDeadline returns when the pending forced kill is due.
