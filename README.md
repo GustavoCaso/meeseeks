@@ -20,7 +20,7 @@ A simple and lightweight process manager for Go applications. Meeseeks can be us
 - **Scheduled Execution**: Run processes at intervals
 - **Automatic Retries**: Configurable retry count and delay for failed processes
 - **Execution Deadlines**: Kill programs that exceed a configured duration
-- **Real-time Monitoring**: Process status, logs, and statistics
+- **Real-time Monitoring**: Process status, logs, statistics, and CPU and memory usage
 - **Output Redirection**: Capture or redirect stdout/stderr
 - **Graceful Shutdown**: Context-based cancellation and signal handling
 - **Security-First**: Input validation, privilege minimization, and secure defaults
@@ -221,6 +221,13 @@ meeseeks status web-server  # Status of a single program
 meeseeks status -f json web-server # Status of a single program with json output
 ```
 
+`status` shows each running program's PID, uptime, CPU and memory, and the exit code of its last completed process. A dash means the value is not available. The TUI and the JSON output (under `metrics`) add CPU time, peak memory, thread count, the process hierarchy with per-process usage, and the duration, CPU time and peak memory of the last process. JSON durations are in nanoseconds.
+
+- Usage is sampled shortly after launch and then every 3 seconds, so a run shorter than 250ms reports no CPU percentage or memory.
+- CPU and memory cover the program and the children in its process group (its Job Object on Windows). 100% CPU is one fully used core. Memory is resident memory, and pages shared between processes are counted once per process.
+- Usage is available on Linux, macOS and Windows.
+- The exit code is `-1` when a signal ended the process.
+
 **Run particular program**
 
 ```bash
@@ -271,6 +278,7 @@ The TUI provides four tabs:
 Key bindings:
 - `Tab` / `Shift+Tab` - Switch tabs
 - `↑/↓`               - Navigate
+- `p`                 - Show the selected program's process hierarchy
 - `q`                 - Quit
 
 **Reload configuration changes**

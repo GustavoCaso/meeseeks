@@ -176,6 +176,18 @@ func (g *processGroup) kill() error {
 	return err
 }
 
+// sample reads the resource usage of the group's processes. Holding the lock
+// keeps the group ID reserved, so another group's usage is never reported.
+func (g *processGroup) sample() ([]processSample, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if g.exited || g.closed {
+		return nil, os.ErrProcessDone
+	}
+	return g.platform.sample()
+}
+
 // stopped reports whether the run failed because the group was terminated,
 // rather than because the program failed on its own.
 func (g *processGroup) stopped(err error) bool {

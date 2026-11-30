@@ -3,13 +3,17 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
 
+	"github.com/GustavoCaso/meeseeks/internal/format"
 	"github.com/GustavoCaso/meeseeks/pkg/meeseeks"
+	"github.com/GustavoCaso/meeseeks/pkg/program"
 )
 
 func getMeeseeksDir() string {
@@ -102,35 +106,57 @@ func formatStatisticsAsTable(data any, programName string) error {
 	}
 
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintf(w, "NAME\tSTATUS\tSUCCESS\tFAILED\tRETRIES\tINTERVAL\tLAST RUN AT\tNEXT RUN\n")
-	fmt.Fprintf(w, "----\t------\t-------\t------\t-------\t--------\t-----------\t--------\n")
+	fmt.Fprintf(
+		w,
+		"NAME\tSTATUS\tPID\tUPTIME\tCPU\tMEMORY\tEXIT\tSUCCESS\tFAILED\tRETRIES\tINTERVAL\tLAST RUN AT\tNEXT RUN\n",
+	)
+	fmt.Fprintf(
+		w,
+		"----\t------\t---\t------\t---\t------\t----\t-------\t------\t-------\t--------\t-----------\t--------\n",
+	)
 
-	for _, stats := range programStatistics {
-		name := stats.ProgramName
-		successful := stats.Successful
-		failed := stats.Failed
-		retries := stats.Retries
-		lastRunAt := stats.LastRunAt
-		nextRunAt := stats.NextRunAt
+	for _, name := range slices.Sorted(maps.Keys(programStatistics)) {
+		stats := programStatistics[name]
 		interval := "no"
 
 		if stats.Interval != "" {
 			interval = stats.Interval
 		}
 
-		fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%d\t%s\t%s\t%s\n",
-			truncateString(name, 20),
+		fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%d\t%d\t%s\t%s\t%s\n",
+			truncateString(stats.ProgramName, 20),
 			stats.State,
-			successful,
-			failed,
-			retries,
+			strings.Join(metricsColumns(stats.Metrics), "\t"),
+			stats.Successful,
+			stats.Failed,
+			stats.Retries,
 			truncateString(interval, 10),
-			lastRunAt,
-			nextRunAt,
+			stats.LastRunAt,
+			stats.NextRunAt,
 		)
 	}
 
 	return w.Flush()
+}
+
+// metricsColumns returns the PID, UPTIME, CPU, MEMORY and EXIT columns. A value
+// that is not available is shown as a dash.
+func metricsColumns(metrics program.Metrics) []string {
+	pid, uptime, cpu, memory, exit := "-", "-", "-", "-", "-"
+
+	if process := metrics.Process; process != nil {
+		pid = strconv.Itoa(process.PID)
+		uptime = format.Duration(process.Uptime)
+		if process.Usage != nil {
+			cpu = format.Percent(process.Usage.CPUPercent)
+			memory = format.Bytes(process.Usage.MemoryBytes)
+		}
+	}
+	if metrics.LastExit != nil {
+		exit = strconv.Itoa(metrics.LastExit.ExitCode)
+	}
+
+	return []string{pid, uptime, cpu, memory, exit}
 }
 
 func truncateString(s string, maxLen int) string {

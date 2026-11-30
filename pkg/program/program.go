@@ -62,6 +62,8 @@ type Program interface {
 	SubscribeLogs(ctx context.Context, subscribeToPreviousLogs bool) <-chan LogLine
 	// State returns the current execution state of the program.
 	State() ProcessState
+	// Metrics returns the resource usage of the running process and the result of the last one.
+	Metrics() Metrics
 	// String returns a human-readable representation of the program including name, command and options.
 	String() string
 	// Shutdown gracefully terminates the program with SIGTERM, falling back to SIGKILL after timeout.
@@ -149,6 +151,8 @@ type program struct {
 	callbackCtx context.Context //nolint:containedctx // Scoped to a single run
 
 	consecutiveFailures int
+
+	metrics metricsRecorder
 }
 
 // waitDelayMargin is how long a run keeps waiting for inherited pipes after the
@@ -394,6 +398,7 @@ func (p *program) Start(ctx context.Context) (<-chan struct{}, error) {
 		// Failed setup, run any finalizers registered before the failure
 		// and revert state
 		p.runFinalizers()
+		p.metrics.startFailed()
 		p.dataLock.Lock()
 		p.state = StateError
 		p.dataLock.Unlock()
@@ -546,6 +551,10 @@ func (p *program) State() ProcessState {
 	p.dataLock.RLock()
 	defer p.dataLock.RUnlock()
 	return p.state
+}
+
+func (p *program) Metrics() Metrics {
+	return p.metrics.metrics(time.Now())
 }
 
 func (p *program) String() string {
@@ -836,11 +845,14 @@ func (p *program) run(done chan struct{}) error {
 	})
 	if err == nil {
 		p.pipes.processStarted()
+		run := p.metrics.started(p.cmd.Process.Pid, time.Now())
+		go p.metrics.sampleUntilExit(run, p.group)
 	}
 	p.cmdLock.Unlock()
 
 	if err != nil {
 		p.trackExited()
+		p.metrics.startFailed()
 		p.pipes.closeFiles()
 		p.runFinalizers()
 		p.dataLock.Lock()
@@ -887,6 +899,7 @@ func (p *program) monitorProcess(done chan struct{}) {
 	group.awaitLeaderExit()
 	err := cmd.Wait()
 	group.markReaped()
+	p.metrics.exited(cmd.ProcessState, time.Now())
 	p.trackExited()
 
 	// A background process holding a pipe does not change the program's result.
