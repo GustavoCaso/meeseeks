@@ -1,0 +1,73 @@
+package tab
+
+import (
+	"testing"
+	"time"
+
+	"github.com/GustavoCaso/meeseeks/internal/tui/messages"
+	"github.com/GustavoCaso/meeseeks/pkg/meeseeks"
+	"github.com/GustavoCaso/meeseeks/pkg/program"
+)
+
+func TestRenderMetrics(t *testing.T) {
+	t.Parallel()
+
+	if got := renderMetrics(program.Metrics{}); got != "" {
+		t.Errorf("expected nothing without metrics, got %q", got)
+	}
+
+	got := renderMetrics(program.Metrics{
+		LastExit: &program.ExitMetrics{ExitCode: 2, Duration: 3 * time.Second},
+		Process: &program.ProcessMetrics{
+			PID:    42,
+			Uptime: time.Minute,
+			Usage: &program.ResourceUsage{
+				CPUPercent:      12.5,
+				CPUTime:         2 * time.Second,
+				MemoryBytes:     1 << 20,
+				PeakMemoryBytes: 2 << 20,
+				Threads:         5,
+				Processes:       []program.ProcessUsage{{PID: 42}, {PID: 43, ParentPID: 42}},
+			},
+		},
+	})
+	expected := "  Last Exit:  code 2 after 3s (cpu 0s)\n" +
+		"\n" +
+		"  PID:        42 (up 1m0s)\n" +
+		"  CPU:        12.5% (total 2s)\n" +
+		"  Memory:     1.0 MB (peak 2.0 MB)\n" +
+		"  Processes:  2 (threads 5)\n"
+	if got != expected {
+		t.Errorf("expected %q, got %q", expected, got)
+	}
+}
+
+// detailsTab returns a tab showing one scheduled, running program, with every
+// detail line present.
+func detailsTab(t *testing.T, processes []program.ProcessUsage) *Programs {
+	t.Helper()
+
+	tab, ok := NewPrograms(nil).(*Programs)
+	if !ok {
+		t.Fatal("unexpected tab type")
+	}
+	tab.Update(messages.StatusUpdateMsg{
+		Statistics: map[string]meeseeks.Statistics{
+			"web": {
+				ProgramName: "web",
+				State:       "running",
+				Interval:    "1m0s",
+				LastRunAt:   "2026-01-02 03:04:05",
+				NextRunAt:   "2026-01-02 03:05:05",
+				Metrics: program.Metrics{
+					LastExit: &program.ExitMetrics{ExitCode: 0, Duration: time.Second},
+					Process: &program.ProcessMetrics{
+						PID:   10,
+						Usage: &program.ResourceUsage{Processes: processes},
+					},
+				},
+			},
+		},
+	})
+	return tab
+}

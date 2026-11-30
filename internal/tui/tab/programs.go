@@ -13,6 +13,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/GustavoCaso/meeseeks/internal/format"
 	"github.com/GustavoCaso/meeseeks/internal/server"
 	"github.com/GustavoCaso/meeseeks/internal/tui/messages"
 	"github.com/GustavoCaso/meeseeks/internal/tui/styles"
@@ -65,6 +66,10 @@ type programKeyMap struct {
 	Stop    key.Binding
 	Restart key.Binding
 	Logs    key.Binding
+	// Processes toggles the full-panel process hierarchy.
+	Processes key.Binding
+	// Back leaves the process hierarchy.
+	Back key.Binding
 }
 
 // newProgramKeyMap returns the default program management key bindings.
@@ -85,6 +90,14 @@ func newProgramKeyMap() programKeyMap {
 		Logs: key.NewBinding(
 			key.WithKeys("l"),
 			key.WithHelp("l", "logs"),
+		),
+		Processes: key.NewBinding(
+			key.WithKeys("p"),
+			key.WithHelp("p", "processes"),
+		),
+		Back: key.NewBinding(
+			key.WithKeys("esc"),
+			key.WithHelp("esc", "back"),
 		),
 	}
 }
@@ -149,6 +162,8 @@ type Programs struct {
 	navKeys  navigationKeyMap
 	progKeys programKeyMap
 	err      error
+
+	showProcesses bool
 
 	showLogs     bool
 	following    bool
@@ -252,6 +267,10 @@ func (p *Programs) handleKeyMsg(msg tea.KeyMsg) (Tab, tea.Cmd) {
 	case key.Matches(msg, p.progKeys.Logs):
 		p.showLogs = !p.showLogs
 		return p, p.startLogStream()
+	case key.Matches(msg, p.progKeys.Processes):
+		p.showProcesses = !p.showProcesses
+	case key.Matches(msg, p.progKeys.Back):
+		p.showProcesses = false
 	}
 
 	return p, nil
@@ -336,7 +355,10 @@ func (p *Programs) View() string {
 	leftWidth, rightWidth := getPanelsWidth(p.width)
 
 	leftPanel := p.renderProgramList(leftWidth)
-	rightPanel := p.renderDetails()
+	rightPanel := p.renderDetails(
+		rightWidth-styles.BorderStyleWidth,
+		p.height-styles.BorderStyleHeight,
+	)
 
 	// Join panels
 	left := styles.BorderStyle.Width(leftWidth - styles.BorderStyleWidth).
@@ -371,7 +393,7 @@ func (p *Programs) renderProgramList(width int) string {
 	return b.String()
 }
 
-func (p *Programs) renderDetails() string {
+func (p *Programs) renderDetails(width, height int) string {
 	if p.selected >= len(p.programs) {
 		return ""
 	}
@@ -382,6 +404,10 @@ func (p *Programs) renderDetails() string {
 
 	name := p.programs[p.selected]
 	stats := p.statistics[name]
+
+	if p.showProcesses {
+		return renderProcessView(stats, width, height)
+	}
 
 	var b strings.Builder
 	b.WriteString(styles.TitleStyle.Render("DETAILS"))
@@ -406,6 +432,50 @@ func (p *Programs) renderDetails() string {
 	if stats.NextRunAt != "" {
 		fmt.Fprintf(&b, "  Next Run:   %s\n", stats.NextRunAt)
 	}
+
+	b.WriteString(renderMetrics(stats.Metrics))
+
+	if process := stats.Metrics.Process; process != nil &&
+		process.Usage != nil && len(process.Usage.Processes) > 1 {
+		// The text ends with a newline, so its height includes the line the tree
+		// starts on.
+		remaining := height - lipgloss.Height(b.String()) + 1
+		b.WriteString(renderProcessTree(process.Usage.Processes, process.PID, width, remaining))
+	}
+
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+// renderMetrics shows how the last process ended and what the running one uses.
+func renderMetrics(metrics program.Metrics) string {
+	var b strings.Builder
+
+	if exit := metrics.LastExit; exit != nil {
+		fmt.Fprintf(&b, "  Last Exit:  code %d after %s (cpu %s",
+			exit.ExitCode, format.Duration(exit.Duration), format.Duration(exit.CPUTime))
+		if exit.PeakMemoryBytes > 0 {
+			fmt.Fprintf(&b, ", peak %s", format.Bytes(exit.PeakMemoryBytes))
+		}
+		b.WriteString(")\n")
+	}
+
+	process := metrics.Process
+	if process == nil {
+		return b.String()
+	}
+
+	fmt.Fprintf(&b, "\n  PID:        %d (up %s)\n", process.PID, format.Duration(process.Uptime))
+
+	usage := process.Usage
+	if usage == nil {
+		return b.String()
+	}
+
+	fmt.Fprintf(&b, "  CPU:        %s (total %s)\n",
+		format.Percent(usage.CPUPercent), format.Duration(usage.CPUTime))
+	fmt.Fprintf(&b, "  Memory:     %s (peak %s)\n",
+		format.Bytes(usage.MemoryBytes), format.Bytes(usage.PeakMemoryBytes))
+	fmt.Fprintf(&b, "  Processes:  %d (threads %d)\n", len(usage.Processes), usage.Threads)
 
 	return b.String()
 }
@@ -688,6 +758,7 @@ func (p *Programs) ShortHelp() []key.Binding {
 		p.progKeys.Stop,
 		p.progKeys.Restart,
 		p.progKeys.Logs,
+		p.progKeys.Processes,
 	}
 }
 

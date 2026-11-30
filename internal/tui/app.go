@@ -2,7 +2,7 @@ package tui
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -259,59 +259,17 @@ func (a *App) fetchStatus() tea.Cmd {
 	}
 }
 
-// parseStatistics converts the response data to Statistics map.
+// parseStatistics converts the response data, decoded as generic JSON, to
+// Statistics.
 func parseStatistics(data any) (map[string]meeseeks.Statistics, error) {
-	// The data comes as map[string]interface{} from JSON
-	dataMap, isMap := data.(map[string]any)
-	if !isMap {
-		return nil, errors.New("unexpected data format")
+	encoded, err := json.Marshal(data)
+	if err != nil {
+		return nil, fmt.Errorf("unexpected data format: %w", err)
 	}
 
-	stats := make(map[string]meeseeks.Statistics)
-	for name, v := range dataMap {
-		progMap, isProg := v.(map[string]any)
-		if !isProg {
-			continue
-		}
-
-		stat := meeseeks.Statistics{
-			ProgramName: getString(progMap, "program_name"),
-			State:       getString(progMap, "state"),
-			Successful:  getInt(progMap, "successful_runs"),
-			Failed:      getInt(progMap, "failed_runs"),
-			Retries:     getInt(progMap, "retries"),
-			Stdout:      getString(progMap, "stdout"),
-			Stderr:      getString(progMap, "stderr"),
-			Interval:    getString(progMap, "interval"),
-			LastRunAt:   getString(progMap, "last_run_at"),
-			NextRunAt:   getString(progMap, "next_run"),
-		}
-		stats[name] = stat
+	var stats map[string]meeseeks.Statistics
+	if err = json.Unmarshal(encoded, &stats); err != nil {
+		return nil, fmt.Errorf("unexpected data format: %w", err)
 	}
-
 	return stats, nil
-}
-
-func getString(m map[string]any, key string) string {
-	v, exists := m[key]
-	if !exists {
-		return ""
-	}
-	s, isString := v.(string)
-	if !isString {
-		return ""
-	}
-	return s
-}
-
-func getInt(m map[string]any, key string) int {
-	v, exists := m[key]
-	if !exists {
-		return 0
-	}
-	f, isFloat := v.(float64)
-	if !isFloat {
-		return 0
-	}
-	return int(f)
 }

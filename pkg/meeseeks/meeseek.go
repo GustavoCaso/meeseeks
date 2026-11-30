@@ -84,6 +84,8 @@ type Statistics struct {
 	Interval    string `json:"interval,omitempty"`
 	LastRunAt   string `json:"last_run_at"`
 	NextRunAt   string `json:"next_run,omitempty"`
+
+	Metrics program.Metrics `json:"metrics"`
 }
 
 type executionTrack struct {
@@ -680,6 +682,7 @@ func (m *meeseek) collectProgramStatistics(
 
 	stats.Stderr = prog.Stderr()
 	stats.Stdout = prog.Stdout()
+	stats.Metrics = prog.Metrics()
 
 	return stats
 }
