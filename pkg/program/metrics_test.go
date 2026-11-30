@@ -3,6 +3,7 @@ package program
 import (
 	"context"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -138,7 +139,10 @@ func TestProgram_Metrics(t *testing.T) {
 	}
 	leader := prog.Metrics().Process.PID
 	if !slices.ContainsFunc(usage.Processes, func(p ProcessUsage) bool {
-		return p.ParentPID == leader && strings.Contains(p.Name, "sleep")
+		// msys starts sleep through a process that has exited by now, so on
+		// Windows its parent is not the shell.
+		linked := p.ParentPID == leader || runtime.GOOS == "windows"
+		return linked && strings.Contains(p.Name, "sleep")
 	}) {
 		t.Errorf("expected a sleep child of %d, got %+v", leader, usage.Processes)
 	}
