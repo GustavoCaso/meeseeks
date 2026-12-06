@@ -15,6 +15,10 @@ const filetimeTick = 100 * time.Nanosecond
 // jobListInitialSize is how many process IDs a job query has room for at first.
 const jobListInitialSize = 64
 
+// getProcessMemoryInfo is K32GetProcessMemoryInfo, which
+// golang.org/x/sys/windows does not wrap.
+var getProcessMemoryInfo = windows.NewLazySystemDLL("kernel32.dll").NewProc("K32GetProcessMemoryInfo")
+
 // processMemoryCounters mirrors PROCESS_MEMORY_COUNTERS, which
 // golang.org/x/sys/windows does not define.
 type processMemoryCounters struct {
@@ -134,11 +138,10 @@ func sampleProcess(pid uint32) (processSample, error) {
 	}
 
 	counters := processMemoryCounters{Size: uint32(unsafe.Sizeof(processMemoryCounters{}))}
-	memoryInfo := windows.NewLazySystemDLL("kernel32.dll").NewProc("K32GetProcessMemoryInfo")
-	if err = memoryInfo.Find(); err != nil {
+	if err = getProcessMemoryInfo.Find(); err != nil {
 		return processSample{}, err
 	}
-	ok, _, err := memoryInfo.Call(
+	ok, _, err := getProcessMemoryInfo.Call(
 		uintptr(handle),
 		uintptr(unsafe.Pointer(&counters)),
 		uintptr(counters.Size),

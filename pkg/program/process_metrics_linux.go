@@ -51,7 +51,7 @@ func (g *platformGroup) sample() ([]processSample, error) {
 		}
 		sample, parseErr := parseProcStat(pid, stat)
 		if parseErr != nil {
-			return nil, parseErr
+			continue
 		}
 		samples = append(samples, sample)
 	}

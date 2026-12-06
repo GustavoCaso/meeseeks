@@ -42,6 +42,7 @@ func Duration(d time.Duration) string {
 	case d < day:
 		return d.Round(time.Second).String()
 	default:
-		return fmt.Sprintf("%dd%s", d/day, (d % day).Round(time.Minute))
+		d = d.Round(time.Minute)
+		return fmt.Sprintf("%dd%s", d/day, d%day)
 	}
 }

@@ -43,6 +43,7 @@ func TestDuration(t *testing.T) {
 		{2345 * time.Millisecond, "2.3s"},
 		{61*time.Second + time.Millisecond, "1m1s"},
 		{50*time.Hour + 3*time.Minute, "2d2h3m0s"},
+		{47*time.Hour + 59*time.Minute + 50*time.Second, "2d0s"},
 	}
 	for _, tt := range tests {
 		if got := Duration(tt.duration); got != tt.expected {
