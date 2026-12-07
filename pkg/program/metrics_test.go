@@ -2,6 +2,7 @@ package program
 
 import (
 	"context"
+	"os/exec"
 	"reflect"
 	"runtime"
 	"slices"
@@ -70,18 +71,72 @@ func TestMetricsRecorder_ReusedPIDCountsFromZero(t *testing.T) {
 
 	recorder.sampled(
 		run,
-		[]processSample{{pid: 11, cpuTime: 5 * time.Second}},
+		[]processSample{{pid: 11, startTime: 1, cpuTime: time.Second}},
 		start.Add(time.Second),
 	)
+	// The new process has already used more CPU than the old one did.
 	recorder.sampled(
 		run,
-		[]processSample{{pid: 11, cpuTime: time.Second}},
-		start.Add(2*time.Second),
+		[]processSample{{pid: 11, startTime: 2, cpuTime: 2 * time.Second}},
+		start.Add(3*time.Second),
 	)
 
 	usage := recorder.metrics(start).Process.Usage
-	if usage.CPUTime != 6*time.Second || usage.CPUPercent != 100 {
+	if usage.CPUTime != 3*time.Second || usage.CPUPercent != 100 {
 		t.Fatalf("unexpected usage %+v", *usage)
+	}
+}
+
+func TestMetricsRecorder_MissedReadKeepsBaseline(t *testing.T) {
+	t.Parallel()
+
+	var recorder metricsRecorder
+	start := time.Now()
+	run := recorder.started(10, start)
+
+	child := processSample{pid: 11, startTime: 1, cpuTime: 5 * time.Second}
+	leader := processSample{pid: 10, startTime: 1}
+	recorder.sampled(run, []processSample{leader, child}, start.Add(time.Second))
+	// The child could not be read this time.
+	recorder.sampled(run, []processSample{leader}, start.Add(2*time.Second))
+	child.cpuTime = 6 * time.Second
+	recorder.sampled(run, []processSample{leader, child}, start.Add(3*time.Second))
+
+	usage := recorder.metrics(start).Process.Usage
+	if usage.CPUTime != 6*time.Second {
+		t.Fatalf("expected 6s of CPU, got %+v", *usage)
+	}
+
+	// A process missing from enough samples has exited, so it is forgotten.
+	for i := range metricsBaselineMisses + 1 {
+		recorder.sampled(run, []processSample{leader}, start.Add(time.Duration(4+i)*time.Second))
+	}
+	if _, kept := run.baselines[child.pid]; kept {
+		t.Fatalf("expected the baseline of an exited process to be dropped")
+	}
+}
+
+func TestMetricsRecorder_DurationEndsAtLeaderExit(t *testing.T) {
+	t.Parallel()
+
+	cmd := exec.CommandContext(context.Background(), "sh", "-c", "exit 0")
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("unexpected error running sh: %v", err)
+	}
+	state := cmd.ProcessState
+
+	var recorder metricsRecorder
+	start := time.Now()
+	recorder.started(10, start)
+	recorder.leaderExited(start.Add(time.Second))
+
+	if process := recorder.metrics(start.Add(2 * time.Second)).Process; process != nil {
+		t.Fatalf("expected no running process after the leader exited, got %+v", *process)
+	}
+
+	recorder.exited(state, start.Add(5*time.Second))
+	if exit := recorder.metrics(start).LastExit; exit == nil || exit.Duration != time.Second {
+		t.Fatalf("expected a 1s run, got %+v", exit)
 	}
 }
 
@@ -104,6 +159,12 @@ func TestMetricsRecorder_IgnoresSampleOfEndedRun(t *testing.T) {
 
 func TestProgram_Metrics(t *testing.T) {
 	t.Parallel()
+
+	switch runtime.GOOS {
+	case "linux", "darwin", "windows":
+	default:
+		t.Skipf("resource usage is not sampled on %s", runtime.GOOS)
+	}
 
 	// The shell burns CPU while a child sleeps, so both must be counted.
 	prog := New("metrics", "sh", Async(), Args("-c", "sleep 30 & while :; do :; done"))

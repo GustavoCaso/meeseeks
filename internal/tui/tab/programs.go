@@ -435,15 +435,21 @@ func (p *Programs) renderDetails(width, height int) string {
 
 	b.WriteString(renderMetrics(stats.Metrics))
 
+	// Long lines wrap in a narrow panel, so the text is wrapped and clipped
+	// before measuring what room is left for the tree.
+	details := lipgloss.NewStyle().Width(width).MaxHeight(height).
+		Render(strings.TrimSuffix(b.String(), "\n"))
+
 	if process := stats.Metrics.Process; process != nil &&
 		process.Usage != nil && len(process.Usage.Processes) > 1 {
-		// The text ends with a newline, so its height includes the line the tree
-		// starts on.
-		remaining := height - lipgloss.Height(b.String()) + 1
-		b.WriteString(renderProcessTree(process.Usage.Processes, process.PID, width, remaining))
+		remaining := height - lipgloss.Height(details)
+		tree := renderProcessTree(process.Usage.Processes, process.PID, width, remaining)
+		if tree != "" {
+			details += "\n" + strings.TrimSuffix(tree, "\n")
+		}
 	}
 
-	return strings.TrimSuffix(b.String(), "\n")
+	return details
 }
 
 // renderMetrics shows how the last process ended and what the running one uses.

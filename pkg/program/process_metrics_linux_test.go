@@ -16,12 +16,13 @@ func TestParseProcStat(t *testing.T) {
 	}
 
 	expected := processSample{
-		pid:     7,
-		ppid:    1,
-		name:    "a) b (c",
-		cpuTime: 2 * time.Second,
-		memory:  25 * uint64(os.Getpagesize()),
-		threads: 4,
+		pid:       7,
+		ppid:      1,
+		name:      "a) b (c",
+		startTime: 99,
+		cpuTime:   2 * time.Second,
+		memory:    25 * uint64(os.Getpagesize()),
+		threads:   4,
 	}
 	if got != expected {
 		t.Fatalf("expected %+v, got %+v", expected, got)

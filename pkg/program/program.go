@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -345,8 +346,11 @@ func (p *pipes) drain(limit time.Duration, stop <-chan struct{}) bool {
 }
 
 // closeFiles closes every OS pipe end. Ends that are already closed are ignored.
+// The child's ends close first, so output readers get EOF when no process
+// started. On Windows, closing a pipe that a read is blocked on waits for the
+// read, and the cancel Close sends can arrive before the read starts.
 func (p *pipes) closeFiles() {
-	for _, file := range append([]*os.File{p.parentOut, p.parentErr, p.parentIn}, p.childEnds...) {
+	for _, file := range append(slices.Clone(p.childEnds), p.parentOut, p.parentErr, p.parentIn) {
 		if file != nil {
 			_ = file.Close()
 		}
@@ -896,7 +900,12 @@ func (p *program) monitorProcess(done chan struct{}) {
 	p.cmdLock.Unlock()
 	// The leader is reaped only after signaling ends, so its group ID stays
 	// reserved. Wait does not block on output, because the process has OS pipes.
-	group.awaitLeaderExit()
+	// The run's metrics end when the leader exits, not after its descendants'
+	// grace period.
+	if group.awaitLeaderExit() {
+		p.metrics.leaderExited(time.Now())
+		group.awaitDescendants()
+	}
 	err := cmd.Wait()
 	group.markReaped()
 	p.metrics.exited(cmd.ProcessState, time.Now())

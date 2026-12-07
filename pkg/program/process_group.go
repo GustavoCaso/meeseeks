@@ -208,14 +208,15 @@ func (g *processGroup) killDeadline() time.Time {
 	return g.killAt
 }
 
-// awaitLeaderExit blocks until the leader exits, without reaping it. A leader
-// that exited on its own leaves its background processes running, so the group
-// is released. During termination, descendants get the rest of their grace.
-// Where exit cannot be observed this returns at once, and markReaped ends the
-// group instead.
-func (g *processGroup) awaitLeaderExit() {
+// awaitLeaderExit blocks until the leader exits, without reaping it, and
+// reports whether the exit was observed. A leader that exited on its own leaves
+// its background processes running, so the group is released. During
+// termination, descendants get the rest of their grace through
+// awaitDescendants, which the caller runs next. Where exit cannot be observed
+// this returns false at once, and markReaped ends the group instead.
+func (g *processGroup) awaitLeaderExit() bool {
 	if !g.platform.waitLeader() {
-		return
+		return false
 	}
 
 	g.mu.Lock()
@@ -225,8 +226,7 @@ func (g *processGroup) awaitLeaderExit() {
 		g.closeLocked()
 	}
 	g.mu.Unlock()
-
-	g.awaitDescendants()
+	return true
 }
 
 // markReaped records that Wait returned. No signal may follow, because the

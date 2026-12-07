@@ -65,13 +65,15 @@ func (g *platformGroup) sample() ([]processSample, error) {
 		}
 
 		seconds := float64(info.TotalUser+info.TotalSystem) / float64(ticksPerSecond)
+		started := procs[i].Proc.P_starttime
 		samples = append(samples, processSample{
-			pid:     pid,
-			ppid:    int(procs[i].Eproc.Ppid),
-			name:    unix.ByteSliceToString(procs[i].Proc.P_comm[:]),
-			cpuTime: time.Duration(seconds * float64(time.Second)),
-			memory:  info.ResidentSize,
-			threads: int(info.ThreadCount),
+			pid:       pid,
+			ppid:      int(procs[i].Eproc.Ppid),
+			name:      unix.ByteSliceToString(procs[i].Proc.P_comm[:]),
+			startTime: uint64(started.Nano()), //nolint:gosec // Start times are after 1970
+			cpuTime:   time.Duration(seconds * float64(time.Second)),
+			memory:    info.ResidentSize,
+			threads:   int(info.ThreadCount),
 		})
 	}
 	return samples, nil

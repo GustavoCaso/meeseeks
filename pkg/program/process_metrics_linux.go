@@ -18,6 +18,7 @@ const (
 	procStatUserField    = 14 - 3
 	procStatSystemField  = 15 - 3
 	procStatThreadsField = 20 - 3
+	procStatStartField   = 22 - 3
 	procStatRSSField     = 24 - 3
 )
 
@@ -75,17 +76,26 @@ func parseProcStat(pid int, stat []byte) (processSample, error) {
 	user, userErr := strconv.ParseInt(string(fields[procStatUserField]), 10, 64)
 	system, systemErr := strconv.ParseInt(string(fields[procStatSystemField]), 10, 64)
 	threads, threadsErr := strconv.Atoi(string(fields[procStatThreadsField]))
+	start, startErr := strconv.ParseUint(string(fields[procStatStartField]), 10, 64)
 	pages, pagesErr := strconv.ParseUint(string(fields[procStatRSSField]), 10, 64)
-	if err := errors.Join(parentErr, userErr, systemErr, threadsErr, pagesErr); err != nil {
+	if err := errors.Join(
+		parentErr,
+		userErr,
+		systemErr,
+		threadsErr,
+		startErr,
+		pagesErr,
+	); err != nil {
 		return processSample{}, err
 	}
 
 	return processSample{
-		pid:     pid,
-		ppid:    parent,
-		name:    string(stat[nameStart+1 : nameEnd]),
-		cpuTime: time.Duration(user+system) * procClockTick,
-		memory:  pages * uint64(os.Getpagesize()), //nolint:gosec // The page size is positive
-		threads: threads,
+		pid:       pid,
+		ppid:      parent,
+		name:      string(stat[nameStart+1 : nameEnd]),
+		startTime: start,
+		cpuTime:   time.Duration(user+system) * procClockTick,
+		memory:    pages * uint64(os.Getpagesize()), //nolint:gosec // The page size is positive
+		threads:   threads,
 	}, nil
 }

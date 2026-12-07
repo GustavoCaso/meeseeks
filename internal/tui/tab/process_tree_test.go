@@ -121,6 +121,14 @@ func TestPrograms_DetailsFitPanel(t *testing.T) {
 			t.Errorf("expected the details at height %d", height)
 		}
 	}
+
+	// A narrow panel wraps the details, and a short one cannot hold them all.
+	for _, size := range []struct{ width, height int }{{60, 30}, {60, 12}, {100, 8}} {
+		tab.SetSize(size.width, size.height)
+		if got := lipgloss.Height(tab.View()); got > size.height {
+			t.Errorf("expected at most %d lines at width %d, got %d", size.height, size.width, got)
+		}
+	}
 }
 
 func TestPrograms_ProcessView(t *testing.T) {

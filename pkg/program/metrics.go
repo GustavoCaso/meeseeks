@@ -14,6 +14,11 @@ const (
 	metricsFirstSample = 250 * time.Millisecond
 	// metricsInterval is how often resource usage is read after that.
 	metricsInterval = 3 * time.Second
+	// metricsBaselineMisses is how many samples in a row may miss a process
+	// before its CPU baseline is dropped. A single read can fail while the
+	// process lives on, and keeping the baseline stops its CPU being counted
+	// twice when it is read again.
+	metricsBaselineMisses = 5
 )
 
 // Metrics describes a program's running process and how its previous one ended.
@@ -82,12 +87,24 @@ type ExitMetrics struct {
 
 // processSample is the resource usage of one process at one moment.
 type processSample struct {
-	pid     int
-	ppid    int
-	name    string
-	cpuTime time.Duration
-	memory  uint64
-	threads int
+	pid  int
+	ppid int
+	name string
+	// startTime identifies the process together with its PID, so a reused PID
+	// is not mistaken for the process that had it before. Its unit depends on
+	// the platform.
+	startTime uint64
+	cpuTime   time.Duration
+	memory    uint64
+	threads   int
+}
+
+// cpuBaseline is the CPU time of a process when it was last read.
+type cpuBaseline struct {
+	startTime uint64
+	cpuTime   time.Duration
+	// misses counts the samples since the process was last read.
+	misses int
 }
 
 // runMetrics accumulates the samples of one run.
@@ -95,7 +112,10 @@ type runMetrics struct {
 	pid       int
 	startedAt time.Time
 	sampledAt time.Time
-	cpuTimes  map[int]time.Duration // CPU time of each process in the last sample
+	// exitedAt is when the leader exited. The run is over, but it stays
+	// current until the leader is reaped and its exit status is known.
+	exitedAt  time.Time
+	baselines map[int]cpuBaseline // by PID
 	usage     *ResourceUsage
 }
 
@@ -125,7 +145,19 @@ func (m *metricsRecorder) startFailed() {
 	m.lastExit = nil
 }
 
-// exited ends the current run. state is nil if the process was not reaped.
+// leaderExited records when the leader exited, so the run stops being reported
+// as running while its descendants finish and the duration excludes that time.
+func (m *metricsRecorder) leaderExited(now time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.run != nil && m.run.exitedAt.IsZero() {
+		m.run.exitedAt = now
+	}
+}
+
+// exited ends the current run. state is nil if the process was not reaped. The
+// duration ends at now unless leaderExited recorded an earlier time.
 func (m *metricsRecorder) exited(state *os.ProcessState, now time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -137,9 +169,13 @@ func (m *metricsRecorder) exited(state *os.ProcessState, now time.Time) {
 		return
 	}
 
+	end := now
+	if !run.exitedAt.IsZero() {
+		end = run.exitedAt
+	}
 	m.lastExit = &ExitMetrics{
 		ExitCode: state.ExitCode(),
-		Duration: now.Sub(run.startedAt),
+		Duration: end.Sub(run.startedAt),
 		CPUTime:  state.UserTime() + state.SystemTime(),
 	}
 	if run.usage != nil {
@@ -152,7 +188,7 @@ func (m *metricsRecorder) sampled(run *runMetrics, samples []processSample, now 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if m.run != run || len(samples) == 0 {
+	if m.run != run || !run.exitedAt.IsZero() || len(samples) == 0 {
 		return
 	}
 
@@ -164,16 +200,15 @@ func (m *metricsRecorder) sampled(run *runMetrics, samples []processSample, now 
 
 	elapsed := now.Sub(run.sampledAt)
 	var used time.Duration
-	cpuTimes := make(map[int]time.Duration, len(samples))
+	baselines := make(map[int]cpuBaseline, len(samples))
 	for _, sample := range samples {
-		previous := run.cpuTimes[sample.pid]
-		if sample.cpuTime < previous {
-			// A new process reused the PID.
-			previous = 0
+		var previous time.Duration
+		if baseline, ok := run.baselines[sample.pid]; ok && baseline.startTime == sample.startTime {
+			previous = min(baseline.cpuTime, sample.cpuTime)
 		}
 		processUsed := sample.cpuTime - previous
 		used += processUsed
-		cpuTimes[sample.pid] = sample.cpuTime
+		baselines[sample.pid] = cpuBaseline{startTime: sample.startTime, cpuTime: sample.cpuTime}
 		usage.MemoryBytes += sample.memory
 		usage.Threads += sample.threads
 		usage.Processes = append(usage.Processes, ProcessUsage{
@@ -189,12 +224,21 @@ func (m *metricsRecorder) sampled(run *runMetrics, samples []processSample, now 
 		return cmp.Compare(a.PID, b.PID)
 	})
 
+	// A process missing from this sample may only have failed to be read.
+	for pid, baseline := range run.baselines {
+		if _, sampled := baselines[pid]; sampled || baseline.misses >= metricsBaselineMisses {
+			continue
+		}
+		baseline.misses++
+		baselines[pid] = baseline
+	}
+
 	usage.CPUTime += used
 	usage.PeakMemoryBytes = max(usage.PeakMemoryBytes, usage.MemoryBytes)
 	usage.CPUPercent = cpuPercent(used, elapsed)
 
 	run.usage = &usage
-	run.cpuTimes = cpuTimes
+	run.baselines = baselines
 	run.sampledAt = now
 }
 
@@ -214,7 +258,7 @@ func (m *metricsRecorder) metrics(now time.Time) Metrics {
 		lastExit := *m.lastExit
 		metrics.LastExit = &lastExit
 	}
-	if m.run == nil {
+	if m.run == nil || !m.run.exitedAt.IsZero() {
 		return metrics
 	}
 

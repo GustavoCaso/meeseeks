@@ -151,9 +151,10 @@ func sampleProcess(pid uint32) (processSample, error) {
 	}
 
 	return processSample{
-		pid:     int(pid),
-		cpuTime: filetimeDuration(kernel) + filetimeDuration(user),
-		memory:  uint64(counters.WorkingSetSize),
+		pid:       int(pid),
+		startTime: uint64(creation.HighDateTime)<<32 | uint64(creation.LowDateTime),
+		cpuTime:   filetimeDuration(kernel) + filetimeDuration(user),
+		memory:    uint64(counters.WorkingSetSize),
 	}, nil
 }
 
