@@ -140,6 +140,38 @@ func TestMetricsRecorder_DurationEndsAtLeaderExit(t *testing.T) {
 	}
 }
 
+func TestMetricsRecorder_ExitKeepsPeaks(t *testing.T) {
+	t.Parallel()
+
+	cmd := exec.CommandContext(context.Background(), "sh", "-c", "exit 0")
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("unexpected error running sh: %v", err)
+	}
+
+	var recorder metricsRecorder
+	start := time.Now()
+	run := recorder.started(10, start)
+	recorder.sampled(run, []processSample{
+		{pid: 10, threads: 2, memory: 100},
+		{pid: 11, threads: 3, memory: 200},
+	}, start.Add(time.Second))
+	recorder.sampled(
+		run,
+		[]processSample{{pid: 10, threads: 1, memory: 50}},
+		start.Add(2*time.Second),
+	)
+	recorder.exited(cmd.ProcessState, start.Add(3*time.Second))
+
+	exit := recorder.metrics(start).LastExit
+	if exit == nil {
+		t.Fatal("expected exit metrics")
+	}
+	if !exit.StartedAt.Equal(start) || exit.PeakProcesses != 2 || exit.PeakThreads != 5 ||
+		exit.PeakMemoryBytes != 300 {
+		t.Fatalf("unexpected exit metrics %+v", *exit)
+	}
+}
+
 func TestMetricsRecorder_IgnoresSampleOfEndedRun(t *testing.T) {
 	t.Parallel()
 

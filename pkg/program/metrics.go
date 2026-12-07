@@ -75,14 +75,19 @@ type ProcessUsage struct {
 // ExitMetrics describes a completed process.
 type ExitMetrics struct {
 	// ExitCode is -1 if the process was terminated by a signal.
-	ExitCode int           `json:"exit_code"`
-	Duration time.Duration `json:"duration_ns"`
+	ExitCode  int           `json:"exit_code"`
+	StartedAt time.Time     `json:"started_at"`
+	Duration  time.Duration `json:"duration_ns"`
 	// CPUTime is reported by the operating system. It covers the process and, on
 	// Unix, the children it waited for.
 	CPUTime time.Duration `json:"cpu_time_ns"`
 	// PeakMemoryBytes is the highest sampled memory. It is zero if the process
 	// exited before it was sampled.
 	PeakMemoryBytes uint64 `json:"peak_memory_bytes,omitempty"`
+	// PeakProcesses and PeakThreads are the most processes and threads seen in
+	// one sample. They are zero if the process exited before it was sampled.
+	PeakProcesses int `json:"peak_processes,omitempty"`
+	PeakThreads   int `json:"peak_threads,omitempty"`
 }
 
 // processSample is the resource usage of one process at one moment.
@@ -117,6 +122,9 @@ type runMetrics struct {
 	exitedAt  time.Time
 	baselines map[int]cpuBaseline // by PID
 	usage     *ResourceUsage
+	// peakProcesses and peakThreads are the most seen in one sample.
+	peakProcesses int
+	peakThreads   int
 }
 
 // metricsRecorder keeps the metrics of a program across its runs.
@@ -174,9 +182,12 @@ func (m *metricsRecorder) exited(state *os.ProcessState, now time.Time) {
 		end = run.exitedAt
 	}
 	m.lastExit = &ExitMetrics{
-		ExitCode: state.ExitCode(),
-		Duration: end.Sub(run.startedAt),
-		CPUTime:  state.UserTime() + state.SystemTime(),
+		ExitCode:      state.ExitCode(),
+		StartedAt:     run.startedAt.Round(0),
+		Duration:      end.Sub(run.startedAt),
+		CPUTime:       state.UserTime() + state.SystemTime(),
+		PeakProcesses: run.peakProcesses,
+		PeakThreads:   run.peakThreads,
 	}
 	if run.usage != nil {
 		m.lastExit.PeakMemoryBytes = run.usage.PeakMemoryBytes
@@ -238,6 +249,8 @@ func (m *metricsRecorder) sampled(run *runMetrics, samples []processSample, now 
 	usage.CPUPercent = cpuPercent(used, elapsed)
 
 	run.usage = &usage
+	run.peakProcesses = max(run.peakProcesses, len(usage.Processes))
+	run.peakThreads = max(run.peakThreads, usage.Threads)
 	run.baselines = baselines
 	run.sampledAt = now
 }

@@ -11,7 +11,6 @@ import (
 
 	"github.com/GustavoCaso/meeseeks/internal/format"
 	"github.com/GustavoCaso/meeseeks/internal/tui/styles"
-	"github.com/GustavoCaso/meeseeks/pkg/meeseeks"
 	"github.com/GustavoCaso/meeseeks/pkg/program"
 )
 
@@ -79,45 +78,21 @@ func rootRank(process program.ProcessUsage, leaderPID int, listed map[int]bool) 
 	}
 }
 
-// renderProcessView shows a program's process hierarchy in the whole panel.
-func renderProcessView(stats meeseeks.Statistics, width, height int) string {
-	title := styles.TitleStyle.MaxWidth(width).Render("PROCESSES: " + stats.ProgramName)
-
-	process := stats.Metrics.Process
-	if process == nil {
-		return title + "\n\n" + styles.IdleStyle.Render("  Not running")
-	}
-	if process.Usage == nil {
-		return title + "\n\n" + styles.IdleStyle.Render("  Not sampled yet")
-	}
-
-	tree := renderProcessTree(
-		process.Usage.Processes,
-		process.PID,
-		width,
-		height-lipgloss.Height(title),
-	)
-	return title + "\n" + strings.TrimSuffix(tree, "\n")
-}
-
 // renderProcessTree shows a program's process hierarchy in at most maxLines
-// lines, or nothing if there is no room for a process.
+// lines, or nothing if there is no room for a process. When the rows do not
+// fit, it shows them from offset onwards, and marks the rows hidden above and
+// below. It returns the clamped offset and the largest useful one.
 func renderProcessTree(
 	processes []program.ProcessUsage,
-	leaderPID, width, maxLines int,
-) string {
+	leaderPID, width, maxLines, offset int,
+) (string, int, int) {
 	maxRows := maxLines - processTreeHeaderHeight
 	if len(processes) == 0 || maxRows < 1 {
-		return ""
+		return "", 0, 0
 	}
 
 	rows := processTreeRows(processes, leaderPID)
-	hidden := 0
-	if len(rows) > maxRows {
-		// The last line says how many are hidden.
-		hidden = len(rows) - maxRows + 1
-		rows = rows[:len(rows)-hidden]
-	}
+	view := visibleRows(len(rows), maxRows, offset)
 
 	// The name comes last, so a narrow panel cuts it rather than the numbers.
 	line := lipgloss.NewStyle().MaxWidth(width)
@@ -128,7 +103,11 @@ func renderProcessTree(
 	b.WriteString(line.Render(styles.IdleStyle.Render(header)))
 	b.WriteString("\n")
 
-	for _, row := range rows {
+	if view.markAbove {
+		b.WriteString(line.Render(styles.IdleStyle.Render(fmt.Sprintf("  … %d above", view.start))))
+		b.WriteString("\n")
+	}
+	for _, row := range rows[view.start:view.end] {
 		b.WriteString(line.Render(fmt.Sprintf("  %7d  %7s  %9s  %s%s",
 			row.process.PID,
 			format.Percent(row.process.CPUPercent),
@@ -138,11 +117,48 @@ func renderProcessTree(
 		)))
 		b.WriteString("\n")
 	}
-	if hidden > 0 {
-		b.WriteString(line.Render(styles.IdleStyle.Render(fmt.Sprintf("  … %d more", hidden))))
+	if view.markBelow {
+		b.WriteString(
+			line.Render(styles.IdleStyle.Render(fmt.Sprintf("  … %d more", len(rows)-view.end))),
+		)
 		b.WriteString("\n")
 	}
-	return b.String()
+	return b.String(), view.start, view.maxOffset
+}
+
+// rowWindow is the part of a process tree that fits its lines.
+type rowWindow struct {
+	start, end int // The rows shown
+	maxOffset  int // The largest useful start
+	// markAbove and markBelow add a line saying how many rows are hidden there.
+	markAbove, markBelow bool
+}
+
+// visibleRows picks the rows to show in maxRows lines, starting at offset.
+// Hidden rows are marked when there is room for the mark and a row besides.
+func visibleRows(total, maxRows, offset int) rowWindow {
+	if total <= maxRows {
+		return rowWindow{end: total}
+	}
+
+	window := rowWindow{maxOffset: total - maxRows}
+	if maxRows > 2 {
+		// At the end, the mark above takes the place of one row.
+		window.maxOffset++
+	}
+	window.start = min(max(offset, 0), window.maxOffset)
+
+	space := maxRows
+	if window.start > 0 && space > 2 {
+		window.markAbove = true
+		space--
+	}
+	window.end = min(total, window.start+space)
+	if window.end < total && space > 1 {
+		window.markBelow = true
+		window.end--
+	}
+	return window
 }
 
 // printable replaces control characters, because a process chooses its own name

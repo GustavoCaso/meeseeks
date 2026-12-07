@@ -66,10 +66,10 @@ type programKeyMap struct {
 	Stop    key.Binding
 	Restart key.Binding
 	Logs    key.Binding
-	// Processes toggles the full-panel process hierarchy.
-	Processes key.Binding
-	// Back leaves the process hierarchy.
-	Back key.Binding
+	// ScrollProcessesUp and ScrollProcessesDown scroll the process hierarchy
+	// when it does not fit the details panel.
+	ScrollProcessesUp   key.Binding
+	ScrollProcessesDown key.Binding
 }
 
 // newProgramKeyMap returns the default program management key bindings.
@@ -91,13 +91,13 @@ func newProgramKeyMap() programKeyMap {
 			key.WithKeys("l"),
 			key.WithHelp("l", "logs"),
 		),
-		Processes: key.NewBinding(
-			key.WithKeys("p"),
-			key.WithHelp("p", "processes"),
+		ScrollProcessesUp: key.NewBinding(
+			key.WithKeys("k"),
+			key.WithHelp("k", "scroll processes up"),
 		),
-		Back: key.NewBinding(
-			key.WithKeys("esc"),
-			key.WithHelp("esc", "back"),
+		ScrollProcessesDown: key.NewBinding(
+			key.WithKeys("j"),
+			key.WithHelp("j", "scroll processes down"),
 		),
 	}
 }
@@ -163,7 +163,10 @@ type Programs struct {
 	progKeys programKeyMap
 	err      error
 
-	showProcesses bool
+	// processScroll is the first process row shown in the details panel.
+	// processMaxScroll is the largest useful value, as of the last render.
+	processScroll    int
+	processMaxScroll int
 
 	showLogs     bool
 	following    bool
@@ -247,11 +250,17 @@ func (p *Programs) handleKeyMsg(msg tea.KeyMsg) (Tab, tea.Cmd) {
 	case key.Matches(msg, p.navKeys.Up):
 		if p.selected > 0 {
 			p.selected--
+			p.processScroll = 0
 		}
 	case key.Matches(msg, p.navKeys.Down):
 		if p.selected < len(p.programs)-1 {
 			p.selected++
+			p.processScroll = 0
 		}
+	case key.Matches(msg, p.progKeys.ScrollProcessesUp):
+		p.processScroll = max(0, min(p.processScroll, p.processMaxScroll)-1)
+	case key.Matches(msg, p.progKeys.ScrollProcessesDown):
+		p.processScroll = min(p.processScroll+1, p.processMaxScroll)
 	case key.Matches(msg, p.progKeys.Start):
 		if len(p.programs) > 0 {
 			return p, p.startProgram(p.programs[p.selected])
@@ -267,10 +276,6 @@ func (p *Programs) handleKeyMsg(msg tea.KeyMsg) (Tab, tea.Cmd) {
 	case key.Matches(msg, p.progKeys.Logs):
 		p.showLogs = !p.showLogs
 		return p, p.startLogStream()
-	case key.Matches(msg, p.progKeys.Processes):
-		p.showProcesses = !p.showProcesses
-	case key.Matches(msg, p.progKeys.Back):
-		p.showProcesses = false
 	}
 
 	return p, nil
@@ -405,10 +410,6 @@ func (p *Programs) renderDetails(width, height int) string {
 	name := p.programs[p.selected]
 	stats := p.statistics[name]
 
-	if p.showProcesses {
-		return renderProcessView(stats, width, height)
-	}
-
 	var b strings.Builder
 	b.WriteString(styles.TitleStyle.Render("DETAILS"))
 	b.WriteString("\n\n")
@@ -440,10 +441,14 @@ func (p *Programs) renderDetails(width, height int) string {
 	details := lipgloss.NewStyle().Width(width).MaxHeight(height).
 		Render(strings.TrimSuffix(b.String(), "\n"))
 
+	p.processMaxScroll = 0
 	if process := stats.Metrics.Process; process != nil &&
 		process.Usage != nil && len(process.Usage.Processes) > 1 {
 		remaining := height - lipgloss.Height(details)
-		tree := renderProcessTree(process.Usage.Processes, process.PID, width, remaining)
+		tree, scroll, maxScroll := renderProcessTree(
+			process.Usage.Processes, process.PID, width, remaining, p.processScroll)
+		// Processes come and go, so the scroll position is kept in range.
+		p.processScroll, p.processMaxScroll = scroll, maxScroll
 		if tree != "" {
 			details += "\n" + strings.TrimSuffix(tree, "\n")
 		}
@@ -452,10 +457,18 @@ func (p *Programs) renderDetails(width, height int) string {
 	return details
 }
 
-// renderMetrics shows how the last process ended and what the running one uses.
-func renderMetrics(metrics program.Metrics) string {
-	var b strings.Builder
+// lastRunTimeFormat matches the Last Run line of the details.
+const lastRunTimeFormat = "2006-01-02 15:04:05"
 
+// renderMetrics shows what the running process uses and how the last one
+// ended. With nothing running, the last process gets the space instead.
+func renderMetrics(metrics program.Metrics) string {
+	process := metrics.Process
+	if process == nil {
+		return renderLastExit(metrics.LastExit)
+	}
+
+	var b strings.Builder
 	if exit := metrics.LastExit; exit != nil {
 		fmt.Fprintf(&b, "  Last Exit:  code %d after %s (cpu %s",
 			exit.ExitCode, format.Duration(exit.Duration), format.Duration(exit.CPUTime))
@@ -463,11 +476,6 @@ func renderMetrics(metrics program.Metrics) string {
 			fmt.Fprintf(&b, ", peak %s", format.Bytes(exit.PeakMemoryBytes))
 		}
 		b.WriteString(")\n")
-	}
-
-	process := metrics.Process
-	if process == nil {
-		return b.String()
 	}
 
 	fmt.Fprintf(&b, "\n  PID:        %d (up %s)\n", process.PID, format.Duration(process.Uptime))
@@ -483,6 +491,43 @@ func renderMetrics(metrics program.Metrics) string {
 		format.Bytes(usage.MemoryBytes), format.Bytes(usage.PeakMemoryBytes))
 	fmt.Fprintf(&b, "  Processes:  %d (threads %d)\n", len(usage.Processes), usage.Threads)
 
+	return b.String()
+}
+
+// renderLastExit describes the last completed process of a program that is
+// not running. Values that were never sampled are left out.
+func renderLastExit(exit *program.ExitMetrics) string {
+	if exit == nil {
+		return ""
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "\n  Last Exit:  code %d\n", exit.ExitCode)
+	if !exit.StartedAt.IsZero() {
+		fmt.Fprintf(&b, "  Started:    %s\n", exit.StartedAt.Local().Format(lastRunTimeFormat))
+		fmt.Fprintf(&b, "  Ended:      %s\n",
+			exit.StartedAt.Add(exit.Duration).Local().Format(lastRunTimeFormat))
+	}
+	fmt.Fprintf(&b, "  Duration:   %s\n", format.Duration(exit.Duration))
+
+	fmt.Fprintf(&b, "  CPU:        %s", format.Duration(exit.CPUTime))
+	if exit.Duration > 0 {
+		average := 100 * exit.CPUTime.Seconds() / exit.Duration.Seconds()
+		fmt.Fprintf(&b, " (average %s)", format.Percent(average))
+	}
+	b.WriteString("\n")
+
+	if exit.PeakMemoryBytes > 0 {
+		fmt.Fprintf(&b, "  Memory:     peak %s\n", format.Bytes(exit.PeakMemoryBytes))
+	}
+	if exit.PeakProcesses > 0 {
+		fmt.Fprintf(
+			&b,
+			"  Processes:  peak %d (threads %d)\n",
+			exit.PeakProcesses,
+			exit.PeakThreads,
+		)
+	}
 	return b.String()
 }
 
@@ -757,15 +802,18 @@ func (p *Programs) ShortHelp() []key.Binding {
 		}
 	}
 
-	return []key.Binding{
+	bindings := []key.Binding{
 		p.navKeys.Up,
 		p.navKeys.Down,
 		p.progKeys.Start,
 		p.progKeys.Stop,
 		p.progKeys.Restart,
 		p.progKeys.Logs,
-		p.progKeys.Processes,
 	}
+	if p.processMaxScroll > 0 {
+		bindings = append(bindings, p.progKeys.ScrollProcessesUp, p.progKeys.ScrollProcessesDown)
+	}
+	return bindings
 }
 
 func (p *Programs) SetSize(width, height int) {

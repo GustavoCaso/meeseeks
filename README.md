@@ -221,7 +221,7 @@ meeseeks status web-server  # Status of a single program
 meeseeks status -f json web-server # Status of a single program with json output
 ```
 
-`status` shows each running program's PID, uptime, CPU and memory, and the exit code of its last completed process. A dash means the value is not available. The TUI and the JSON output (under `metrics`) add CPU time, peak memory, thread count, the process hierarchy with per-process usage, and the duration, CPU time and peak memory of the last process. JSON durations are in nanoseconds.
+`status` shows each running program's PID, uptime, CPU and memory, and the exit code of its last completed process. A dash means the value is not available. The TUI and the JSON output (under `metrics`) add CPU time, peak memory, thread count, the process hierarchy with per-process usage, and the start time, duration, CPU time and peak memory, processes and threads of the last process. When a program is not running, the TUI shows its last process in full. JSON durations are in nanoseconds.
 
 - Usage is sampled shortly after launch and then every 3 seconds, so a run shorter than 250ms reports no CPU percentage or memory.
 - CPU and memory cover the program and the children in its process group (its Job Object on Windows). 100% CPU is one fully used core. Memory is resident memory, and pages shared between processes are counted once per process.
@@ -278,7 +278,7 @@ The TUI provides four tabs:
 Key bindings:
 - `Tab` / `Shift+Tab` - Switch tabs
 - `↑/↓`               - Navigate
-- `p`                 - Show the selected program's process hierarchy
+- `j/k`               - Scroll the process hierarchy when it does not fit
 - `q`                 - Quit
 
 **Reload configuration changes**

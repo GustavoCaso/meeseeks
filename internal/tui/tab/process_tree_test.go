@@ -1,13 +1,13 @@
 package tab
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/GustavoCaso/meeseeks/pkg/meeseeks"
 	"github.com/GustavoCaso/meeseeks/pkg/program"
 )
 
@@ -80,11 +80,14 @@ func TestRenderProcessTree(t *testing.T) {
 		{PID: 13, ParentPID: 10, Name: "last"},
 	}
 
-	if got := renderProcessTree(processes, 10, 80, 2); got != "" {
+	if got, _, _ := renderProcessTree(processes, 10, 80, 2, 0); got != "" {
 		t.Errorf("expected nothing without room, got %q", got)
 	}
 
-	full := renderProcessTree(processes, 10, 80, 6)
+	full, _, maxScroll := renderProcessTree(processes, 10, 80, 6, 0)
+	if maxScroll != 0 {
+		t.Errorf("expected no scrolling when every row fits, got %d", maxScroll)
+	}
 	if !strings.Contains(full, "     10    12.5%     1.0 MB  leader\n") ||
 		!strings.Contains(full, "└─ last") {
 		t.Errorf("unexpected tree:\n%s", full)
@@ -96,9 +99,53 @@ func TestRenderProcessTree(t *testing.T) {
 		t.Errorf("tree is %d columns wide", lipgloss.Width(full))
 	}
 
-	clipped := renderProcessTree(processes, 10, 80, 5)
+	clipped, _, _ := renderProcessTree(processes, 10, 80, 5, 0)
 	if strings.Count(clipped, "\n") != 5 || !strings.Contains(clipped, "… 2 more") {
 		t.Errorf("unexpected clipped tree:\n%s", clipped)
+	}
+}
+
+func TestVisibleRows(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name                   string
+		total, maxRows, offset int
+		expected               rowWindow
+	}{
+		{"fits", 3, 5, 2, rowWindow{end: 3}},
+		{"top", 10, 4, 0, rowWindow{end: 3, maxOffset: 7, markBelow: true}},
+		{
+			"middle",
+			10,
+			4,
+			3,
+			rowWindow{start: 3, end: 5, maxOffset: 7, markAbove: true, markBelow: true},
+		},
+		{"end", 10, 4, 7, rowWindow{start: 7, end: 10, maxOffset: 7, markAbove: true}},
+		{"past the end", 10, 4, 50, rowWindow{start: 7, end: 10, maxOffset: 7, markAbove: true}},
+		{"negative", 10, 4, -1, rowWindow{end: 3, maxOffset: 7, markBelow: true}},
+		{"two lines", 10, 2, 4, rowWindow{start: 4, end: 5, maxOffset: 8, markBelow: true}},
+		{"one line", 10, 1, 4, rowWindow{start: 4, end: 5, maxOffset: 9}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			window := visibleRows(tt.total, tt.maxRows, tt.offset)
+			if window != tt.expected {
+				t.Errorf("expected %+v, got %+v", tt.expected, window)
+			}
+			lines := window.end - window.start
+			if window.markAbove {
+				lines++
+			}
+			if window.markBelow {
+				lines++
+			}
+			if lines > tt.maxRows {
+				t.Errorf("%d lines do not fit in %d", lines, tt.maxRows)
+			}
+		})
 	}
 }
 
@@ -131,32 +178,55 @@ func TestPrograms_DetailsFitPanel(t *testing.T) {
 	}
 }
 
-func TestPrograms_ProcessView(t *testing.T) {
+func TestPrograms_ScrollProcesses(t *testing.T) {
 	t.Parallel()
 
-	tab := detailsTab(t, []program.ProcessUsage{
-		{PID: 10, Name: "leader"},
-		{PID: 11, ParentPID: 10, Name: "child"},
-	})
-	tab.SetSize(80, 20)
+	var processes []program.ProcessUsage
+	for pid := 10; pid < 40; pid++ {
+		processes = append(
+			processes,
+			program.ProcessUsage{PID: pid, ParentPID: 10, Name: fmt.Sprintf("worker-%d", pid)},
+		)
+	}
+	tab := detailsTab(t, processes)
+	tab.SetSize(100, 30)
+	down := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("j")}
+	up := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("k")}
 
-	tab.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")})
 	view := tab.View()
-	if !strings.Contains(view, "PROCESSES: web") || !strings.Contains(view, "└─ child") {
-		t.Errorf("expected the process hierarchy, got:\n%s", view)
-	}
-	if got := lipgloss.Height(view); got > 20 {
-		t.Errorf("expected at most 20 lines, got %d", got)
+	if strings.Contains(view, "above") || !strings.Contains(view, "worker-11") {
+		t.Fatalf("expected the tree to start at the top, got:\n%s", view)
 	}
 
-	tab.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if view = tab.View(); !strings.Contains(view, "DETAILS") {
-		t.Errorf("expected the details, got:\n%s", view)
+	tab.Update(down)
+	tab.Update(down)
+	view = tab.View()
+	if !strings.Contains(view, "… 2 above") || strings.Contains(view, "worker-11") {
+		t.Errorf("expected two rows scrolled away, got:\n%s", view)
 	}
 
-	tab.statistics["web"] = meeseeks.Statistics{ProgramName: "web"}
-	tab.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")})
-	if view = tab.View(); !strings.Contains(view, "Not running") {
-		t.Errorf("expected a stopped program to say so, got:\n%s", view)
+	// Scrolling stops at the last row.
+	for range 100 {
+		tab.Update(down)
+		if got := lipgloss.Height(tab.View()); got > 30 {
+			t.Fatalf("expected at most 30 lines, got %d", got)
+		}
+	}
+	if view = tab.View(); !strings.Contains(view, "worker-39") || strings.Contains(view, "more") {
+		t.Errorf("expected the last row, got:\n%s", view)
+	}
+
+	tab.Update(up)
+	if view = tab.View(); strings.Contains(view, "worker-39") {
+		t.Errorf("expected one row back up, got:\n%s", view)
+	}
+
+	// Another program starts at the top.
+	tab.statistics["db"] = tab.statistics["web"]
+	tab.programs = []string{"db", "web"}
+	tab.selected = 1
+	tab.Update(tea.KeyMsg{Type: tea.KeyUp})
+	if view = tab.View(); strings.Contains(view, "above") {
+		t.Errorf("expected the next program to start at the top, got:\n%s", view)
 	}
 }

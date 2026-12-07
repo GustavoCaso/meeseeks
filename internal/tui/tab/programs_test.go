@@ -1,6 +1,7 @@
 package tab
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -39,6 +40,40 @@ func TestRenderMetrics(t *testing.T) {
 		"  Processes:  2 (threads 5)\n"
 	if got != expected {
 		t.Errorf("expected %q, got %q", expected, got)
+	}
+}
+
+func TestRenderMetrics_Stopped(t *testing.T) {
+	t.Parallel()
+
+	got := renderMetrics(program.Metrics{LastExit: &program.ExitMetrics{
+		ExitCode:        1,
+		StartedAt:       time.Date(2026, 1, 2, 3, 4, 5, 0, time.Local),
+		Duration:        4 * time.Second,
+		CPUTime:         time.Second,
+		PeakMemoryBytes: 3 << 20,
+		PeakProcesses:   2,
+		PeakThreads:     6,
+	}})
+	expected := "\n" +
+		"  Last Exit:  code 1\n" +
+		"  Started:    2026-01-02 03:04:05\n" +
+		"  Ended:      2026-01-02 03:04:09\n" +
+		"  Duration:   4s\n" +
+		"  CPU:        1s (average 25.0%)\n" +
+		"  Memory:     peak 3.0 MB\n" +
+		"  Processes:  peak 2 (threads 6)\n"
+	if got != expected {
+		t.Errorf("expected %q, got %q", expected, got)
+	}
+
+	// A run too short to sample has no peaks.
+	got = renderMetrics(
+		program.Metrics{LastExit: &program.ExitMetrics{Duration: 10 * time.Millisecond}},
+	)
+	if strings.Contains(got, "Memory") || strings.Contains(got, "Processes") ||
+		strings.Contains(got, "Started") {
+		t.Errorf("expected unsampled values left out, got %q", got)
 	}
 }
 
