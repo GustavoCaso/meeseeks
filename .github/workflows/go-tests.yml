@@ -47,5 +47,21 @@ jobs:
           Get-Command $tool -All -ErrorAction SilentlyContinue |
             Select-Object -First 3 -Property Name, Source
         }
+    # msys keeps a shared mount table that the first msys process to start
+    # sets up. If that process is slow or is killed while setting it up, every
+    # later one waits 15s and dies with "add_item ... failed, errno 1"
+    # (msys2/msys2-runtime#333). The suite starts and kills many msys processes
+    # at once, so an idle anchor process sets the table up first and keeps it
+    # alive for the whole run.
     - name: Run tests
-      run: go test ./... -count=1 -timeout 20m
+      shell: pwsh
+      run: |
+        $anchor = Start-Process -FilePath "$env:ProgramFiles\Git\usr\bin\sleep.exe" -ArgumentList 'infinity' -WindowStyle Hidden -PassThru
+        try {
+          & sh -c true
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go test ./... -count=1 -timeout 20m
+          exit $LASTEXITCODE
+        } finally {
+          Stop-Process -Id $anchor.Id -Force -ErrorAction SilentlyContinue
+        }

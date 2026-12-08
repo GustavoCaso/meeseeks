@@ -176,6 +176,18 @@ func (g *processGroup) kill() error {
 	return err
 }
 
+// sample reads the resource usage of the group's processes. Holding the lock
+// keeps the group ID reserved, so another group's usage is never reported.
+func (g *processGroup) sample() ([]processSample, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if g.exited || g.closed {
+		return nil, os.ErrProcessDone
+	}
+	return g.platform.sample()
+}
+
 // stopped reports whether the run failed because the group was terminated,
 // rather than because the program failed on its own.
 func (g *processGroup) stopped(err error) bool {
@@ -196,14 +208,15 @@ func (g *processGroup) killDeadline() time.Time {
 	return g.killAt
 }
 
-// awaitLeaderExit blocks until the leader exits, without reaping it. A leader
-// that exited on its own leaves its background processes running, so the group
-// is released. During termination, descendants get the rest of their grace.
-// Where exit cannot be observed this returns at once, and markReaped ends the
-// group instead.
-func (g *processGroup) awaitLeaderExit() {
+// awaitLeaderExit blocks until the leader exits, without reaping it, and
+// reports whether the exit was observed. A leader that exited on its own leaves
+// its background processes running, so the group is released. During
+// termination, descendants get the rest of their grace through
+// awaitDescendants, which the caller runs next. Where exit cannot be observed
+// this returns false at once, and markReaped ends the group instead.
+func (g *processGroup) awaitLeaderExit() bool {
 	if !g.platform.waitLeader() {
-		return
+		return false
 	}
 
 	g.mu.Lock()
@@ -213,8 +226,7 @@ func (g *processGroup) awaitLeaderExit() {
 		g.closeLocked()
 	}
 	g.mu.Unlock()
-
-	g.awaitDescendants()
+	return true
 }
 
 // markReaped records that Wait returned. No signal may follow, because the

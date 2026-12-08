@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -62,6 +63,8 @@ type Program interface {
 	SubscribeLogs(ctx context.Context, subscribeToPreviousLogs bool) <-chan LogLine
 	// State returns the current execution state of the program.
 	State() ProcessState
+	// Metrics returns the resource usage of the running process and the result of the last one.
+	Metrics() Metrics
 	// String returns a human-readable representation of the program including name, command and options.
 	String() string
 	// Shutdown gracefully terminates the program with SIGTERM, falling back to SIGKILL after timeout.
@@ -149,6 +152,8 @@ type program struct {
 	callbackCtx context.Context //nolint:containedctx // Scoped to a single run
 
 	consecutiveFailures int
+
+	metrics metricsRecorder
 }
 
 // waitDelayMargin is how long a run keeps waiting for inherited pipes after the
@@ -341,8 +346,11 @@ func (p *pipes) drain(limit time.Duration, stop <-chan struct{}) bool {
 }
 
 // closeFiles closes every OS pipe end. Ends that are already closed are ignored.
+// The child's ends close first, so output readers get EOF when no process
+// started. On Windows, closing a pipe that a read is blocked on waits for the
+// read, and the cancel Close sends can arrive before the read starts.
 func (p *pipes) closeFiles() {
-	for _, file := range append([]*os.File{p.parentOut, p.parentErr, p.parentIn}, p.childEnds...) {
+	for _, file := range append(slices.Clone(p.childEnds), p.parentOut, p.parentErr, p.parentIn) {
 		if file != nil {
 			_ = file.Close()
 		}
@@ -394,6 +402,7 @@ func (p *program) Start(ctx context.Context) (<-chan struct{}, error) {
 		// Failed setup, run any finalizers registered before the failure
 		// and revert state
 		p.runFinalizers()
+		p.metrics.startFailed()
 		p.dataLock.Lock()
 		p.state = StateError
 		p.dataLock.Unlock()
@@ -546,6 +555,10 @@ func (p *program) State() ProcessState {
 	p.dataLock.RLock()
 	defer p.dataLock.RUnlock()
 	return p.state
+}
+
+func (p *program) Metrics() Metrics {
+	return p.metrics.metrics(time.Now())
 }
 
 func (p *program) String() string {
@@ -836,11 +849,14 @@ func (p *program) run(done chan struct{}) error {
 	})
 	if err == nil {
 		p.pipes.processStarted()
+		run := p.metrics.started(p.cmd.Process.Pid, time.Now())
+		go p.metrics.sampleUntilExit(run, p.group)
 	}
 	p.cmdLock.Unlock()
 
 	if err != nil {
 		p.trackExited()
+		p.metrics.startFailed()
 		p.pipes.closeFiles()
 		p.runFinalizers()
 		p.dataLock.Lock()
@@ -884,9 +900,15 @@ func (p *program) monitorProcess(done chan struct{}) {
 	p.cmdLock.Unlock()
 	// The leader is reaped only after signaling ends, so its group ID stays
 	// reserved. Wait does not block on output, because the process has OS pipes.
-	group.awaitLeaderExit()
+	// The run's metrics end when the leader exits, not after its descendants'
+	// grace period.
+	if group.awaitLeaderExit() {
+		p.metrics.leaderExited(time.Now())
+		group.awaitDescendants()
+	}
 	err := cmd.Wait()
 	group.markReaped()
+	p.metrics.exited(cmd.ProcessState, time.Now())
 	p.trackExited()
 
 	// A background process holding a pipe does not change the program's result.
