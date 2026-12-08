@@ -38,6 +38,30 @@ archives:
       - binary
     name_template: "meeseeks_{{ .Tag }}_{{ .Os }}-{{ .Arch }}{{if .Arm}}_{{.Arm}}{{end}}"
 
+nfpms:
+  - id: packages
+    package_name: meeseeks
+    file_name_template: "{{ .ConventionalFileName }}"
+    vendor: Gustavo Caso
+    homepage: https://github.com/GustavoCaso/meeseeks
+    maintainer: Gustavo Caso <gustavocaso@gmail.com>
+    description: |-
+      A simple and lightweight process manager.
+      Runs programs once or on an interval, with a daemon, CLI and TUI.
+    license: MIT
+    formats:
+      - deb
+      - rpm
+    bindir: /usr/bin
+    section: utils
+    contents:
+      - src: LICENSE
+        dst: /usr/share/doc/meeseeks/copyright
+        file_info:
+          mode: 0644
+    rpm:
+      group: Applications/System
+
 snapshot:
   version_template: "{{ incpatch .Version }}-devel"
 
