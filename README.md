@@ -29,7 +29,74 @@ A simple and lightweight process manager for Go applications. Meeseeks can be us
 
 ### As a CLI Tool
 
-Grab a binary from [releases](https://github.com/GustavoCaso/meeseeks/releases) or:
+Download from [releases](https://github.com/GustavoCaso/meeseeks/releases).
+Set `VERSION` to the release you want, without the leading `v`. Each snippet
+checks the download against the release's `checksums.txt` before installing.
+
+> [!IMPORTANT]
+> `meeseeks start-at-login enable` records the path of the binary it runs
+> from. Install meeseeks first, then enable it. If you move the binary, run
+> `start-at-login disable` and `enable` again.
+
+**macOS**
+
+```bash
+brew install --cask gustavocaso/tap/meeseeks
+```
+
+**Debian / Ubuntu**
+
+```bash
+VERSION=0.2.3 FILE=meeseeks_${VERSION}_$(dpkg --print-architecture).deb
+URL=https://github.com/GustavoCaso/meeseeks/releases/download/v$VERSION
+curl -fLO "$URL/$FILE" -fLO "$URL/checksums.txt"
+grep " $FILE\$" checksums.txt | sha256sum -c && sudo apt install "./$FILE"
+```
+
+**Fedora / RHEL**
+
+```bash
+VERSION=0.2.3 FILE=meeseeks-${VERSION}-1.$(uname -m).rpm
+URL=https://github.com/GustavoCaso/meeseeks/releases/download/v$VERSION
+curl -fLO "$URL/$FILE" -fLO "$URL/checksums.txt"
+grep " $FILE\$" checksums.txt | sha256sum -c && sudo dnf install "./$FILE"
+```
+
+Packages install `/usr/bin/meeseeks`. Upgrade by installing a newer package.
+
+**Other Linux (binary)**
+
+For other distributions, installs without root, or containers. Use `arm64`
+in place of `amd64` on ARM.
+
+```bash
+VERSION=0.2.3 FILE=meeseeks_v${VERSION}_linux-amd64
+URL=https://github.com/GustavoCaso/meeseeks/releases/download/v$VERSION
+curl -fLO "$URL/$FILE" -fLO "$URL/checksums.txt"
+grep " $FILE\$" checksums.txt | sha256sum -c && install -Dm755 "$FILE" ~/.local/bin/meeseeks
+```
+
+`~/.local/bin` must be on your `PATH`. Upgrade by repeating the steps; the path
+stays the same.
+
+**Windows (PowerShell)**
+
+```powershell
+$Version = "0.3.0"; $File = "meeseeks_v${Version}_windows-amd64.exe"
+$Url = "https://github.com/GustavoCaso/meeseeks/releases/download/v$Version"
+$Dir = "$env:LOCALAPPDATA\Programs\meeseeks"
+New-Item -ItemType Directory -Force $Dir | Out-Null
+Invoke-WebRequest "$Url/$File" -OutFile "$Dir\meeseeks.exe"
+Invoke-WebRequest "$Url/checksums.txt" -OutFile "$Dir\checksums.txt"
+$Expected = (Select-String -Path "$Dir\checksums.txt" -Pattern " $File$").Line.Split(" ")[0]
+if ((Get-FileHash "$Dir\meeseeks.exe").Hash -ne $Expected) { Remove-Item "$Dir\meeseeks.exe"; throw "checksum mismatch" }
+[Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$Dir", "User")
+```
+
+Open a new terminal to pick up the `PATH` change. The binary is not
+code-signed, so SmartScreen may warn on first run.
+
+**From source**
 
 ```bash
 go install github.com/GustavoCaso/meeseeks/cmd/meeseeks@latest
@@ -318,6 +385,12 @@ Notes:
 - **`MEESEEKS_CONFIG_DIR`** is passed to the daemon on macOS and Linux via the
   service definition. On Windows, Task Scheduler has no per-task environment
   block, so configure `MEESEEKS_CONFIG_DIR` as a user/system environment variable (or rely on the default `~/.config/meeseeks`).
+- **The service runs the binary at the path where you ran `enable`.** Upgrading
+  in place (a newer `.deb`/`.rpm`, or a new binary written over the old one)
+  keeps it working; restart the daemon to pick up the new version. If you move
+  or delete the binary, or switch install methods (e.g. from a downloaded
+  binary to the `.deb`), run `meeseeks start-at-login disable` and then
+  `enable` from the new binary.
 
 ### File Formats
 
