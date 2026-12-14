@@ -1,0 +1,180 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/GustavoCaso/meeseeks/internal/login"
+)
+
+const (
+	launchctlPath = "/bin/launchctl"
+	// serviceNotFound is what launchctl prints, with exit status 113, for a service launchd has not loaded.
+	serviceNotFound = "Could not find service"
+	reloadTimeout   = "5s"
+	// daemonStopTimeout matches meeseeks exit.
+	daemonStopTimeout = time.Minute
+	// daemonStartTimeout matches the CLI's wait for a detached daemon.
+	daemonStartTimeout = time.Minute
+	daemonPollInterval = 100 * time.Millisecond
+)
+
+var errNoLaunchctl = errors.New("launchctl is not configured")
+
+// runLaunchctl runs /bin/launchctl and returns its combined output.
+func runLaunchctl(ctx context.Context, args ...string) (string, error) {
+	out, err := exec.CommandContext(ctx, launchctlPath, args...).CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+// daemonPID returns the daemon PID from its PID file, or 0 when the file is missing or invalid.
+func daemonPID(pidFile string) int {
+	data, err := os.ReadFile(pidFile)
+	if err != nil {
+		return 0
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 0 {
+		return 0
+	}
+	return pid
+}
+
+// processAlive reports whether a process with pid exists.
+func processAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+// waitExit blocks until the process with pid is gone or ctx is done.
+func waitExit(ctx context.Context, pid int) error {
+	ticker := time.NewTicker(daemonPollInterval)
+	defer ticker.Stop()
+
+	for processAlive(pid) {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+	return nil
+}
+
+func launchctlMessage(out string, err error) string {
+	if out != "" {
+		return out
+	}
+	return err.Error()
+}
+
+// Reload asks the daemon to re-read its configuration.
+func (s *Service) Reload() error {
+	ctx, cancel := s.requestContext()
+	defer cancel()
+	defer s.refresh(ctx)
+
+	return checkResponse(s.client.Reload(ctx, reloadTimeout))
+}
+
+// StopDaemon shuts the daemon down and waits until it is gone.
+func (s *Service) StopDaemon() error {
+	ctx, cancel := s.timeoutContext(daemonStopTimeout)
+	defer cancel()
+	defer s.refresh(ctx)
+
+	return s.stopDaemon(ctx)
+}
+
+// StartDaemon starts the daemon through its launch agent and waits until it answers.
+func (s *Service) StartDaemon() error {
+	ctx, cancel := s.timeoutContext(daemonStartTimeout)
+	defer cancel()
+	defer s.refresh(ctx)
+
+	return s.startDaemon(ctx)
+}
+
+// RestartDaemon stops the daemon, then starts it again.
+func (s *Service) RestartDaemon() error {
+	// Stop and start each get their own time budget, so a slow stop cannot shorten the
+	// wait for the daemon to answer, and each timeout message names the right duration.
+	stopCtx, cancelStop := s.timeoutContext(daemonStopTimeout)
+	defer cancelStop()
+	defer s.refresh(stopCtx)
+
+	if err := s.stopDaemon(stopCtx); err != nil {
+		return err
+	}
+
+	startCtx, cancelStart := s.timeoutContext(daemonStartTimeout)
+	defer cancelStart()
+	return s.startDaemon(startCtx)
+}
+
+func (s *Service) stopDaemon(ctx context.Context) error {
+	// Read the PID before shutdown, because the daemon deletes the file while stopping.
+	pid := daemonPID(s.pidFile)
+	if err := checkResponse(s.client.Shutdown(ctx)); err != nil {
+		return err
+	}
+
+	err := s.client.WaitUntilStopped(ctx)
+	if err == nil && pid > 0 {
+		err = waitExit(ctx, pid)
+	}
+	if err != nil {
+		return fmt.Errorf("the daemon did not stop within %s: %w", daemonStopTimeout, err)
+	}
+	return nil
+}
+
+func (s *Service) startDaemon(ctx context.Context) error {
+	if err := s.startAgent(ctx); err != nil {
+		return err
+	}
+	return s.waitOnline(ctx)
+}
+
+func (s *Service) startAgent(ctx context.Context) error {
+	domain := "gui/" + strconv.Itoa(os.Getuid())
+	out, err := s.launchctl(ctx, "kickstart", domain+"/"+login.LaunchAgentLabel)
+	if err == nil {
+		return nil
+	}
+	if !strings.Contains(out, serviceNotFound) {
+		return errors.New("launchctl kickstart failed: " + launchctlMessage(out, err))
+	}
+	if out, err = s.launchctl(ctx, "bootstrap", domain, login.LaunchAgentPath()); err != nil {
+		return errors.New("the meeseeks launch agent could not be loaded (" +
+			launchctlMessage(out, err) + "); run meeseeks start-at-login enable in a terminal")
+	}
+	return nil
+}
+
+func (s *Service) waitOnline(ctx context.Context) error {
+	ticker := time.NewTicker(daemonPollInterval)
+	defer ticker.Stop()
+
+	for {
+		if checkResponse(s.client.Statistics(ctx, "")) == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("the daemon did not answer within %s of starting; "+
+				"check meeseeks.error.log next to config.yaml", daemonStartTimeout)
+		case <-ticker.C:
+		}
+	}
+}

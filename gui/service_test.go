@@ -1,0 +1,176 @@
+package main
+
+import (
+	"context"
+	"reflect"
+	"testing"
+
+	"github.com/GustavoCaso/meeseeks/internal/server"
+)
+
+type fakeClient struct {
+	stopResp    *server.Response
+	runCalls    int
+	followCalls int
+	statsData   any
+
+	statsErr      error
+	reloadResp    *server.Response
+	reloadErr     error
+	reloadTimeout string
+	shutdownErr   error
+	shutdownCalls int
+	waitErr       error
+	waitCalls     int
+}
+
+func (f *fakeClient) Statistics(context.Context, string) (*server.Response, error) {
+	if f.statsErr != nil {
+		return nil, f.statsErr
+	}
+	if f.statsData != nil {
+		return &server.Response{Success: true, Data: f.statsData}, nil
+	}
+	return &server.Response{Success: true, Data: map[string]any{}}, nil
+}
+
+func (f *fakeClient) FollowLogs(context.Context, string, bool, chan []byte) error {
+	f.followCalls++
+	return nil
+}
+
+func (f *fakeClient) Stop(context.Context, string, string) (*server.Response, error) {
+	return f.stopResp, nil
+}
+
+func (f *fakeClient) RunProgram(context.Context, string, bool) (*server.Response, error) {
+	f.runCalls++
+	return &server.Response{Success: true}, nil
+}
+
+func (f *fakeClient) Reload(_ context.Context, timeout string) (*server.Response, error) {
+	f.reloadTimeout = timeout
+	return f.reloadResp, f.reloadErr
+}
+
+func (f *fakeClient) Shutdown(context.Context) (*server.Response, error) {
+	f.shutdownCalls++
+	if f.shutdownErr != nil {
+		return nil, f.shutdownErr
+	}
+	return &server.Response{Success: true}, nil
+}
+
+func (f *fakeClient) WaitUntilStopped(context.Context) error {
+	f.waitCalls++
+	return f.waitErr
+}
+
+func TestTrayLabel(t *testing.T) {
+	tests := []struct {
+		name     string
+		snapshot Snapshot
+		want     string
+	}{
+		{name: "offline", snapshot: Snapshot{}, want: "Offline"},
+		{name: "idle", snapshot: Snapshot{Online: true}, want: "0 running"},
+		{
+			name: "running and failed",
+			snapshot: Snapshot{Online: true, Programs: []Program{
+				{State: stateRunning},
+				{State: stateRunning},
+				{State: stateError},
+				{State: "finished"},
+			}},
+			want: "2 running · 1 failed",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := trayLabel(tt.snapshot); got != tt.want {
+				t.Fatalf("trayLabel() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestDecodeProgramsSortsByName(t *testing.T) {
+	programs, err := decodePrograms(map[string]any{
+		"web": map[string]any{"program_name": "web", "state": "running", "successful_runs": 2},
+		"api": map[string]any{"program_name": "api", "state": "error", "failed_runs": 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(programs) != 2 || programs[0].Name != "api" || programs[1].Name != "web" {
+		t.Fatalf("unexpected programs: %+v", programs)
+	}
+	if programs[0].Failed != 1 || programs[1].Successful != 2 {
+		t.Fatalf("counts not decoded: %+v", programs)
+	}
+}
+
+func TestDecodeLogLineStripsTerminalEscapes(t *testing.T) {
+	line, ok := decodeLogLine([]byte(`{"message":"\u001b[31mfailed\u001b[0m","is_error":true}`))
+	if !ok {
+		t.Fatal("line rejected")
+	}
+	if line.Message != "failed" || !line.IsError {
+		t.Fatalf("unexpected line: %+v", line)
+	}
+}
+
+func TestFollowLogsDoesNotStreamWhilePaused(t *testing.T) {
+	client := &fakeClient{}
+	service := NewService(client, "")
+
+	service.pauseLogs()
+	if err := service.FollowLogs("web", 1); err != nil {
+		t.Fatal(err)
+	}
+	if client.followCalls != 0 {
+		t.Fatalf("FollowLogs called %d times while paused", client.followCalls)
+	}
+
+	service.resumeLogs()
+	if err := service.FollowLogs("web", 2); err != nil {
+		t.Fatal(err)
+	}
+	service.StopLogs()
+	if client.followCalls != 1 {
+		t.Fatalf("FollowLogs called %d times after resume", client.followCalls)
+	}
+}
+
+func TestRestartDoesNotRunWhenDaemonRejectsStop(t *testing.T) {
+	client := &fakeClient{stopResp: &server.Response{Success: false, Error: "program not found"}}
+	service := NewService(client, "")
+
+	err := service.Restart("missing")
+	if err == nil || err.Error() != "program not found" {
+		t.Fatalf("Restart() error = %v", err)
+	}
+	if client.runCalls != 0 {
+		t.Fatalf("RunProgram called %d times", client.runCalls)
+	}
+}
+
+func TestRefreshAttachesUsageHistory(t *testing.T) {
+	client := &fakeClient{statsData: map[string]any{
+		"web": map[string]any{"state": "running", "metrics": map[string]any{
+			"process": map[string]any{
+				"pid":   42,
+				"usage": map[string]any{"cpu_percent": 12.5, "memory_bytes": 2048},
+			},
+		}},
+	}}
+	service := NewService(client, "")
+	service.refresh(t.Context())
+	service.refresh(t.Context())
+	got := service.Snapshot().Programs[0]
+	if !reflect.DeepEqual(got.CPUHistory, []float64{12.5, 12.5}) ||
+		!reflect.DeepEqual(got.MemoryHistory, []uint64{2048, 2048}) {
+		t.Fatalf("history = %v %v", got.CPUHistory, got.MemoryHistory)
+	}
+}

@@ -26,8 +26,6 @@ func getPlatformService(logger *logger.Logger) Service {
 	}
 }
 
-const label = "com.meeseeks"
-
 const launchAgentTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -59,7 +57,7 @@ const launchAgentTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 </plist>`
 
 func (d *darwinService) Create(ctx context.Context, config ServiceConfig) (Defintion, error) {
-	plistPath := getLaunchAgentPath()
+	plistPath := LaunchAgentPath()
 
 	// Check if service already exists
 	if _, err := os.Stat(plistPath); err == nil {
@@ -138,7 +136,7 @@ func (d *darwinService) Enable(ctx context.Context, service Defintion) error {
 
 // Disable removes the automatic startup configuration for macOS.
 func (d *darwinService) Disable(ctx context.Context) error {
-	plistPath := getLaunchAgentPath()
+	plistPath := LaunchAgentPath()
 
 	// Check if service exists
 	if _, err := os.Stat(plistPath); os.IsNotExist(err) {
@@ -177,7 +175,7 @@ func (d *darwinService) Disable(ctx context.Context) error {
 // Status returns the current status of the login service on macOS.
 func (d *darwinService) Status(ctx context.Context) (ServiceStatus, error) {
 	status := ServiceStatus{}
-	plistPath := getLaunchAgentPath()
+	plistPath := LaunchAgentPath()
 
 	// Check if plist file exists
 	if _, err := os.Stat(plistPath); os.IsNotExist(err) {
@@ -203,12 +201,13 @@ func (d *darwinService) Status(ctx context.Context) (ServiceStatus, error) {
 		return status, fmt.Errorf("fail launchctl print-disabled: %w", err)
 	}
 
-	expectedString := fmt.Sprintf("\"%s\" => enabled", label)
+	expectedString := fmt.Sprintf("\"%s\" => enabled", LaunchAgentLabel)
 	// Service is loaded, check if it's running
 	outputStr := string(output)
 
 	// If the label does not show or the it shows as enabled the service is running
-	if !strings.Contains(outputStr, label) || strings.Contains(outputStr, expectedString) {
+	if !strings.Contains(outputStr, LaunchAgentLabel) ||
+		strings.Contains(outputStr, expectedString) {
 		status.Running = true
 	} else {
 		return status, nil
@@ -227,15 +226,4 @@ func (d *darwinService) Status(ctx context.Context) (ServiceStatus, error) {
 	}
 
 	return status, nil
-}
-
-// getLaunchAgentPath returns the path to the LaunchAgent plist file.
-func getLaunchAgentPath() string {
-	testDir, ok := os.LookupEnv("MEESEEKS_TEST_LOGIN_DIR")
-	if ok {
-		return filepath.Join(testDir, "com.meeseeks.plist")
-	}
-
-	homeDir, _ := os.UserHomeDir()
-	return filepath.Join(homeDir, "Library", "LaunchAgents", "com.meeseeks.plist")
 }

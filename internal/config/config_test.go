@@ -719,3 +719,69 @@ func TestConfigValidate_KillGrace(t *testing.T) {
 		t.Fatalf("Validate() error = %v, want invalid kill_grace", err)
 	}
 }
+
+func TestParse(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name        string
+		data        string
+		format      string
+		wantErr     string
+		wantProgram string
+	}{
+		{
+			name:        "yaml",
+			data:        "programs:\n  - name: web\n    command: python\n",
+			format:      ".yaml",
+			wantProgram: "web",
+		},
+		{
+			name:        "uppercase extension",
+			data:        "programs:\n  - name: web\n    command: python\n",
+			format:      ".YML",
+			wantProgram: "web",
+		},
+		{
+			name:        "json",
+			data:        `{"programs":[{"name":"api","command":"go"}]}`,
+			format:      ".json",
+			wantProgram: "api",
+		},
+		{
+			name:    "unsupported",
+			data:    "",
+			format:  ".toml",
+			wantErr: "unsupported config file format: .toml (supported: .yaml, .yml, .json)",
+		},
+		{
+			name:    "invalid",
+			data:    "programs: []\n",
+			format:  ".yaml",
+			wantErr: "invalid config: no programs defined in config",
+		},
+		{
+			name:    "bad yaml",
+			data:    "programs: [\n",
+			format:  ".yaml",
+			wantErr: "failed to parse YAML config",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := Parse([]byte(tt.data), tt.format)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("Parse() error = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Parse() error = %v", err)
+			}
+			if len(cfg.Programs) != 1 || cfg.Programs[0].Name != tt.wantProgram {
+				t.Fatalf("Parse() programs = %+v", cfg.Programs)
+			}
+		})
+	}
+}

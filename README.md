@@ -348,6 +348,19 @@ Key bindings:
 - `j/k`               - Scroll the process hierarchy when it does not fit
 - `q`                 - Quit
 
+**Desktop app (macOS)**
+
+The `gui/` directory contains a menu bar app that talks to the daemon:
+
+```bash
+make gui-install   # builds Meeseeks.app into ~/Applications
+```
+
+- Live CPU and memory charts, the process tree and the last exit of every program
+- Start, stop, restart or run programs now, and follow their logs
+- Edit a program with a form, add or delete programs, or edit `config.yaml` directly. Saving validates the file, keeps your comments outside the edited program, and reloads the daemon so only changed programs restart
+- See whether the daemon is running (PID), reload it, stop it, or restart it. Start uses the launch agent, so install it once with `meeseeks start-at-login enable`
+
 **Reload configuration changes**
 
 ```bash

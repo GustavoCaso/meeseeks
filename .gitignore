@@ -2,3 +2,6 @@ coverage.out
 coverage.html
 # Added by goreleaser init:
 dist/
+
+# Desktop app build binary
+/gui/gui

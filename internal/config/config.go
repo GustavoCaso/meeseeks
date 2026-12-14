@@ -129,16 +129,21 @@ func LoadConfig(filename string) (*Config, error) {
 		return nil, fmt.Errorf("failed to read config file: %w", err)
 	}
 
+	return Parse(data, filepath.Ext(filename))
+}
+
+// Parse decodes and validates a configuration. format is a file extension: .yaml, .yml or .json.
+func Parse(data []byte, format string) (*Config, error) {
 	var config Config
-	ext := strings.ToLower(filepath.Ext(filename))
+	ext := strings.ToLower(format)
 
 	switch ext {
 	case ".yaml", ".yml":
-		if err = yaml.Unmarshal(data, &config); err != nil {
+		if err := yaml.Unmarshal(data, &config); err != nil {
 			return nil, fmt.Errorf("failed to parse YAML config: %w", err)
 		}
 	case ".json":
-		if err = json.Unmarshal(data, &config); err != nil {
+		if err := json.Unmarshal(data, &config); err != nil {
 			return nil, fmt.Errorf("failed to parse JSON config: %w", err)
 		}
 	default:
@@ -148,7 +153,7 @@ func LoadConfig(filename string) (*Config, error) {
 		)
 	}
 
-	if err = config.Validate(); err != nil {
+	if err := config.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid config: %w", err)
 	}
 
