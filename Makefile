@@ -1,4 +1,4 @@
-.PHONY: build test test-race lint generate-test-coverage clean install help gui-test gui-build gui-install gui-uninstall gui-wails3
+.PHONY: build test test-race lint generate-test-coverage clean install help gui-test gui-build gui-install gui-uninstall gui-wails3 gui-bindings
 
 .DEFAULT_GOAL := help
 
@@ -41,9 +41,13 @@ gui-test:
 gui-wails3:
 	GOBIN="$(GUI_TOOLS)" go install github.com/wailsapp/wails/v3/cmd/wails3@$(WAILS_VERSION)
 
+# Regenerates gui/frontend/bindings from the Go services. Commit the result.
+gui-bindings: gui-wails3
+	cd gui && PATH="$(GUI_TOOLS):$$PATH" "$(WAILS3)" task bindings
+
 # CI and the release workflow run this same target.
 gui-build: gui-wails3
-	cd gui && "$(WAILS3)" package VERSION=$(GUI_VERSION)
+	cd gui && PATH="$(GUI_TOOLS):$$PATH" "$(WAILS3)" package VERSION=$(GUI_VERSION)
 
 gui-install: gui-build
 	mkdir -p "$(HOME)/Applications"
@@ -67,6 +71,7 @@ help:
 	@echo "  lint                   - Run golangci-lint"
 	@echo "  gui-test               - Run desktop app tests (Go and JS; JS needs node)"
 	@echo "  gui-wails3             - Install the wails3 CLI pinned to gui/go.mod into gui/.bin"
+	@echo "  gui-bindings           - Regenerate the desktop app's JS bindings (gui/frontend/bindings); commit the result"
 	@echo "  gui-build              - Build universal gui/dist/Meeseeks.app with wails3 (GUI_VERSION=x.y.z to stamp a version)"
 	@echo "  gui-install            - Install the desktop app to ~/Applications"
 	@echo "  gui-uninstall          - Quit and remove the desktop app from ~/Applications"

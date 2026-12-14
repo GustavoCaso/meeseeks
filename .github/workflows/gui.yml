@@ -63,5 +63,15 @@ jobs:
     # Same command as a local build, so CI catches packaging breaks before a release.
     - name: Build Meeseeks.app
       run: make gui-build
+    # make gui-build regenerated gui/frontend/bindings; it must match what is committed.
+    - name: Check generated bindings are committed
+      run: |
+        changes="$(git status --porcelain -- gui/frontend/bindings)"
+        if [ -n "$changes" ]; then
+          echo "$changes"
+          git diff -- gui/frontend/bindings
+          echo "::error::gui/frontend/bindings is out of date. Run 'make gui-bindings' and commit the result."
+          exit 1
+        fi
     - name: Check the app is universal
       run: test "$(lipo -archs gui/dist/Meeseeks.app/Contents/MacOS/Meeseeks)" = "x86_64 arm64"

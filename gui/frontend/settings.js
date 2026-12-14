@@ -1,4 +1,5 @@
-import { el, call, confirmClick, showBanner } from "/dom.js";
+import { ConfigEditor } from "/bindings/github.com/GustavoCaso/meeseeks/gui/index.js";
+import { el, confirmClick, showBanner } from "/dom.js";
 import { formToProgram, programToForm, errorText } from "/lib.js";
 
 let doc = null;
@@ -17,7 +18,7 @@ export function initSettings(d) {
 
 async function load() {
   try {
-    doc = await call("ConfigEditor", "Load");
+    doc = await ConfigEditor.Load();
     return doc;
   } catch (error) {
     showBanner(errorText(error), "error");
@@ -50,7 +51,7 @@ function renderConfig() {
 async function saveConfig() {
   const message = el("config-message");
   try {
-    const result = await call("ConfigEditor", "SaveRaw", el("config-text").value, doc.revision);
+    const result = await ConfigEditor.SaveRaw(el("config-text").value, doc.revision);
     doc = result.document;
     renderConfig();
     savedBanner(result, "Saved and applied.");
@@ -108,9 +109,7 @@ function mountForm(host, { program, isNew }) {
       return;
     }
     try {
-      const result = await call(
-        "ConfigEditor", "SaveProgram", isNew ? "" : program.name, collected, doc.revision,
-      );
+      const result = await ConfigEditor.SaveProgram(isNew ? "" : program.name, collected, doc.revision);
       doc = result.document;
       savedBanner(result, "Saved and applied.");
       deps.navigate({ kind: "program", name: collected.name, tab: isNew ? "overview" : "settings" });
@@ -121,7 +120,7 @@ function mountForm(host, { program, isNew }) {
 
   confirmClick(deleteButton, "Confirm delete", async () => {
     try {
-      const result = await call("ConfigEditor", "DeleteProgram", program.name, doc.revision);
+      const result = await ConfigEditor.DeleteProgram(program.name, doc.revision);
       doc = result.document;
       savedBanner(result, `Deleted ${program.name}.`);
       const next = deps.firstProgramName(program.name);

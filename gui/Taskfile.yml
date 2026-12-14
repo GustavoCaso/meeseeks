@@ -4,6 +4,7 @@ version: '3'
 # the `package` task below with GOOS and ARCH set to the host, and it hands off
 # to the Taskfile of that OS under build/. To support another OS, add
 # build/<os>/Taskfile.yml with a `package` task and include it here.
+# The bindings task regenerates frontend/bindings; package runs it first so builds embed fresh bindings.
 
 vars:
   APP_NAME: Meeseeks
@@ -20,4 +21,10 @@ tasks:
   package:
     summary: Packages a production build of the app for the host OS
     cmds:
+      - task: bindings
       - task: '{{.GOOS}}:package'
+
+  bindings:
+    summary: Generates JS bindings and models for the Go services into frontend/bindings
+    cmds:
+      - wails3 generate bindings -b -noevents -silent -d frontend/bindings

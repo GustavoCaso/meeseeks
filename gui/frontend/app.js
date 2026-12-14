@@ -1,5 +1,6 @@
 import { Events } from "/wails/runtime.js";
-import { el, call, confirmClick, showBanner } from "/dom.js";
+import { Service, Snapshot } from "/bindings/github.com/GustavoCaso/meeseeks/gui/index.js";
+import { el, confirmClick, showBanner } from "/dom.js";
 import {
   sparklinePoints, stateClass, errorText, daemonSummary, formatWhen, formatFull, nextRunText,
   statusSummary,
@@ -44,7 +45,7 @@ const ui = {
   offlineStart: el("offline-start"),
 };
 
-let snapshot = { online: false, error: "", programs: [], pid: 0 };
+let snapshot = new Snapshot();
 let view = { kind: "program", name: null, tab: "overview" };
 let pendingAction = false;
 let pendingDaemon = false;
@@ -118,7 +119,7 @@ function render() {
 }
 
 function stopLogs() {
-  call("Service", "StopLogs").catch(() => {});
+  Service.StopLogs().catch(() => {});
 }
 
 function renderDaemon() {
@@ -339,7 +340,7 @@ async function follow(name) {
   ui.logs.replaceChildren();
 
   try {
-    await call("Service", "FollowLogs", name, id);
+    await Service.FollowLogs(name, id);
   } catch (error) {
     if (id === stream) {
       streamLive = false;
@@ -365,7 +366,7 @@ function appendLogs(lines) {
   if (atBottom) ui.logs.scrollTop = ui.logs.scrollHeight;
 }
 
-async function runAction(method) {
+async function runAction(action) {
   if (!view.name || pendingAction) return;
   const name = view.name;
   pendingAction = true;
@@ -373,7 +374,7 @@ async function runAction(method) {
   renderProgram();
 
   try {
-    await call("Service", method, name);
+    await action(name);
   } catch (error) {
     showMessage(error);
   } finally {
@@ -382,14 +383,14 @@ async function runAction(method) {
   }
 }
 
-async function daemonAction(method, startText, doneText) {
+async function daemonAction(action, startText, doneText) {
   if (pendingDaemon) return;
   pendingDaemon = true;
   renderDaemon();
   if (startText) showBanner(startText);
 
   try {
-    await call("Service", method);
+    await action();
     showBanner(doneText);
   } catch (error) {
     showBanner(errorText(error), "error");
@@ -399,22 +400,23 @@ async function daemonAction(method, startText, doneText) {
   }
 }
 
-ui.start.addEventListener("click", () => runAction("Start"));
-ui.restart.addEventListener("click", () => runAction("Restart"));
-ui.stop.addEventListener("click", () => runAction("Stop"));
+ui.start.addEventListener("click", () => runAction(Service.Start));
+ui.restart.addEventListener("click", () => runAction(Service.Restart));
+ui.stop.addEventListener("click", () => runAction(Service.Stop));
 
 for (const tab of document.querySelectorAll("[data-tab]")) {
   tab.addEventListener("click", () => navigate({ tab: tab.dataset.tab }));
 }
 
-ui.daemonReload.addEventListener("click", () => daemonAction("Reload", "", "Configuration reloaded."));
+ui.daemonReload.addEventListener("click", () =>
+  daemonAction(Service.Reload, "", "Configuration reloaded."));
 confirmClick(ui.daemonRestart, "Confirm restart", () =>
-  daemonAction("RestartDaemon", "Restarting daemon…", "Daemon restarted."));
+  daemonAction(Service.RestartDaemon, "Restarting daemon…", "Daemon restarted."));
 confirmClick(ui.daemonStop, "Confirm stop", () =>
-  daemonAction("StopDaemon", "Stopping daemon…", "Daemon stopped."));
+  daemonAction(Service.StopDaemon, "Stopping daemon…", "Daemon stopped."));
 for (const button of [ui.daemonStart, ui.offlineStart]) {
   button.addEventListener("click", () =>
-    daemonAction("StartDaemon", "Starting daemon…", "Daemon started."));
+    daemonAction(Service.StartDaemon, "Starting daemon…", "Daemon started."));
 }
 for (const button of [el("offline-config"), ui.openConfig]) {
   button.addEventListener("click", () => navigate({ kind: "config" }));
@@ -436,7 +438,7 @@ Events.On("logs:end", (event) => {
 
 Events.On("window:shown", async () => {
   try {
-    snapshot = await call("Service", "Snapshot");
+    snapshot = await Service.Snapshot();
     streamLive = false;
     ui.logs.replaceChildren();
     render();
@@ -453,7 +455,7 @@ initSettings({ navigate, firstProgramName });
 // Relative times such as "2m ago" go stale between daemon updates.
 setInterval(renderProgram, RELATIVE_TIME_REFRESH_MS);
 
-call("Service", "Snapshot")
+Service.Snapshot()
   .then((initial) => {
     snapshot = initial;
     render();
