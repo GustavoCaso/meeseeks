@@ -1,8 +1,14 @@
-.PHONY: build test test-race lint generate-test-coverage clean install help gui-test gui-build gui-install gui-uninstall
+.PHONY: build test test-race lint generate-test-coverage clean install help gui-test gui-build gui-install gui-uninstall gui-wails3
 
 .DEFAULT_GOAL := help
 
 GUI_APP := gui/dist/Meeseeks.app
+GUI_TOOLS := $(CURDIR)/gui/.bin
+WAILS3 := $(GUI_TOOLS)/wails3
+# wails3 CLI version pinned to the Wails module version in gui/go.mod.
+WAILS_VERSION = $(shell cd gui && go list -m -f '{{.Version}}' github.com/wailsapp/wails/v3)
+# Version stamped into Meeseeks.app (e.g. 0.3.0). Empty keeps packaging/Info.plist's.
+GUI_VERSION ?=
 
 build:
 	go build -o meeseeks ./cmd/meeseeks
@@ -32,14 +38,12 @@ gui-test:
 	cd gui && go test ./...
 	node --test gui/jstest/*.test.mjs
 
-gui-build:
-	rm -rf $(GUI_APP)
-	mkdir -p $(GUI_APP)/Contents/MacOS
-	cp gui/packaging/Info.plist $(GUI_APP)/Contents/Info.plist
-	mkdir -p $(GUI_APP)/Contents/Resources
-	cp gui/packaging/Meeseeks.icns $(GUI_APP)/Contents/Resources/Meeseeks.icns
-	cd gui && MACOSX_DEPLOYMENT_TARGET=11.0 go build -tags production -trimpath -ldflags "-s -w" -o dist/Meeseeks.app/Contents/MacOS/Meeseeks .
-	codesign --force --deep --sign - $(GUI_APP)
+gui-wails3:
+	GOBIN="$(GUI_TOOLS)" go install github.com/wailsapp/wails/v3/cmd/wails3@$(WAILS_VERSION)
+
+# CI and the release workflow run this same target.
+gui-build: gui-wails3
+	cd gui && "$(WAILS3)" package VERSION=$(GUI_VERSION)
 
 gui-install: gui-build
 	mkdir -p "$(HOME)/Applications"
@@ -62,7 +66,8 @@ help:
 	@echo "  generate-test-coverage - Generate coverage report"
 	@echo "  lint                   - Run golangci-lint"
 	@echo "  gui-test               - Run desktop app tests (Go and JS; JS needs node)"
-	@echo "  gui-build              - Build the macOS desktop app"
+	@echo "  gui-wails3             - Install the wails3 CLI pinned to gui/go.mod into gui/.bin"
+	@echo "  gui-build              - Build universal gui/dist/Meeseeks.app with wails3 (GUI_VERSION=x.y.z to stamp a version)"
 	@echo "  gui-install            - Install the desktop app to ~/Applications"
 	@echo "  gui-uninstall          - Quit and remove the desktop app from ~/Applications"
 	@echo "  clean                  - Clean build artifacts"

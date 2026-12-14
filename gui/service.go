@@ -130,6 +130,8 @@ func NewService(client daemonClient, pidFile string) *Service {
 }
 
 // ServiceStartup starts polling the daemon. Wails calls it during application startup.
+//
+//nolint:unparam // Wails' ServiceStartup interface requires the error result.
 func (s *Service) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
 	s.mu.Lock()
 	s.baseCtx = ctx

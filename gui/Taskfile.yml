@@ -1,0 +1,23 @@
+version: '3'
+
+# Build entry point for the wails3 CLI. `wails3 package` (run from gui/) calls
+# the `package` task below with GOOS and ARCH set to the host, and it hands off
+# to the Taskfile of that OS under build/. To support another OS, add
+# build/<os>/Taskfile.yml with a `package` task and include it here.
+
+vars:
+  APP_NAME: Meeseeks
+  BIN_DIR: dist
+  GOOS: '{{.GOOS | default OS}}'
+  # Version stamped into the app, e.g. 0.3.0. Empty keeps the version in
+  # packaging/Info.plist. Set it with `wails3 package VERSION=0.3.0`.
+  VERSION: '{{.VERSION | default ""}}'
+
+includes:
+  darwin: ./build/darwin/Taskfile.yml
+
+tasks:
+  package:
+    summary: Packages a production build of the app for the host OS
+    cmds:
+      - task: '{{.GOOS}}:package'

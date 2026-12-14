@@ -102,6 +102,27 @@ code-signed, so SmartScreen may warn on first run.
 go install github.com/GustavoCaso/meeseeks/cmd/meeseeks@latest
 ```
 
+### Desktop app (macOS)
+
+Each release also ships `Meeseeks.app`, a menu bar client for the daemon, as
+one universal build for Apple silicon and Intel Macs (macOS 11 or later).
+Install the CLI too: the app talks to its daemon.
+
+```bash
+VERSION=0.3.0 FILE=meeseeks-gui_v${VERSION}_darwin-universal.zip
+URL=https://github.com/GustavoCaso/meeseeks/releases/download/v$VERSION
+curl -fLO "$URL/$FILE" -fLO "$URL/$FILE.sha256"
+shasum -a 256 -c "$FILE.sha256" && ditto -x -k "$FILE" /Applications
+xattr -dr com.apple.quarantine /Applications/Meeseeks.app
+```
+
+The app is not signed with an Apple Developer ID or notarized yet. macOS
+quarantines files downloaded with a browser, and Gatekeeper then refuses to
+open the app ("Meeseeks.app is damaged" or "cannot be opened"). The `xattr`
+line removes the quarantine flag; run it after every install or upgrade. If
+you downloaded the zip in a browser, unzip it, move `Meeseeks.app` to
+`/Applications`, and run the same `xattr` command.
+
 ### As a Go Package
 
 ```bash
@@ -350,10 +371,10 @@ Key bindings:
 
 **Desktop app (macOS)**
 
-The `gui/` directory contains a menu bar app that talks to the daemon:
+The `gui/` directory contains a menu bar app that talks to the daemon. Install a release build (see [Installation](#desktop-app-macos)) or build it from source:
 
 ```bash
-make gui-install   # builds Meeseeks.app into ~/Applications
+make gui-install   # builds a universal Meeseeks.app with wails3 into ~/Applications
 ```
 
 - Live CPU and memory charts, the process tree and the last exit of every program

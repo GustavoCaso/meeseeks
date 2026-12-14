@@ -1,0 +1,67 @@
+name: GUI
+
+# The desktop app in gui/ is its own Go module, so the root workflows skip it.
+# Wails links against macOS frameworks through cgo, so every job runs on macOS.
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: gui
+    steps:
+    - uses: actions/checkout@v4
+    - name: Set up Go
+      uses: actions/setup-go@v5
+      with:
+        go-version: '1.26'
+        check-latest: true
+        cache-dependency-path: gui/go.sum
+    - name: Set up Node
+      uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+    - name: Run Go tests (race)
+      run: go test -race ./...
+    - name: Run JS tests
+      run: node --test jstest/*.test.mjs
+
+  lint:
+    runs-on: macos-latest
+    steps:
+    - uses: actions/checkout@v4
+    - name: Set up Go
+      uses: actions/setup-go@v5
+      with:
+        go-version: '1.26'
+        check-latest: true
+        cache-dependency-path: gui/go.sum
+    - name: golangci-lint
+      uses: golangci/golangci-lint-action@v8
+      with:
+        version: "v2.12.2"
+        working-directory: gui
+
+  package:
+    runs-on: macos-latest
+    steps:
+    - uses: actions/checkout@v4
+    - name: Set up Go
+      uses: actions/setup-go@v5
+      with:
+        go-version: '1.26'
+        check-latest: true
+        cache-dependency-path: gui/go.sum
+    # Same command as a local build, so CI catches packaging breaks before a release.
+    - name: Build Meeseeks.app
+      run: make gui-build
+    - name: Check the app is universal
+      run: test "$(lipo -archs gui/dist/Meeseeks.app/Contents/MacOS/Meeseeks)" = "x86_64 arm64"
