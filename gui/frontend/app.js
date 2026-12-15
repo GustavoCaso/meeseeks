@@ -179,7 +179,12 @@ function renderProgram() {
   ui.state.className = `badge ${stateClass(program?.state)}`;
   ui.start.textContent = program?.interval ? "Run now" : "Start";
   ui.start.disabled = !program || running || pendingAction;
-  ui.restart.disabled = !running || pendingAction;
+  // Stop cancels an interval program's schedule and Start runs it only once, so a
+  // restart would silently drop every future scheduled run.
+  ui.restart.disabled = !running || Boolean(program?.interval) || pendingAction;
+  ui.restart.title = program?.interval
+    ? "Restart is unavailable for scheduled programs: it would cancel the schedule."
+    : "";
   ui.stop.disabled = !running || pendingAction;
   ui.start.hidden = running;
 
