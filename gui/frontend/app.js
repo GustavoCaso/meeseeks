@@ -141,6 +141,11 @@ function renderDaemon() {
 }
 
 function renderList() {
+  // Rebuilding the list replaces the buttons, so remember which one had focus.
+  const focused = ui.programs.contains(document.activeElement)
+    ? document.activeElement.dataset.program
+    : undefined;
+
   const rows = snapshot.programs.map((program) => {
     const row = document.createElement("li");
     const button = document.createElement("button");
@@ -149,6 +154,7 @@ function renderList() {
     const state = document.createElement("span");
 
     button.type = "button";
+    button.dataset.program = program.name;
     button.setAttribute("aria-current", String(view.kind === "program" && program.name === view.name));
     button.addEventListener("click", () => navigate({ kind: "program", name: program.name, tab: view.tab }));
     dot.className = `dot ${stateClass(program.state)}`;
@@ -162,6 +168,11 @@ function renderList() {
     return row;
   });
   ui.programs.replaceChildren(...rows);
+  if (focused !== undefined) {
+    const button = [...ui.programs.querySelectorAll("button")]
+      .find((item) => item.dataset.program === focused);
+    button?.focus();
+  }
 
   ui.openConfig.setAttribute("aria-current", String(view.kind === "config"));
   ui.noPrograms.hidden = snapshot.online && snapshot.programs.length > 0;
