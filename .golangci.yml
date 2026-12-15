@@ -266,6 +266,11 @@ linters:
       # Default: 40
       statements: 50
 
+    gomoddirectives:
+      # Allow local `replace` directives. gui/go.mod points at the root module with one.
+      # Default: false
+      replace-local: true
+
     gochecksumtype:
       # Presence of `default` case in switch statements satisfies exhaustiveness, if all members are not listed.
       # Default: true

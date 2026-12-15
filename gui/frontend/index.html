@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Meeseeks</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="workspace">
+    <aside>
+      <div class="aside-header">
+        <h2>Programs</h2>
+        <button id="add-program" type="button" class="icon" title="Add program" aria-label="Add program">+</button>
+      </div>
+      <ul id="programs"></ul>
+      <p id="no-programs" class="muted" hidden>Daemon offline.</p>
+      <button id="open-config" type="button" class="nav" aria-current="false">Configuration</button>
+      <section class="daemon" aria-label="Daemon">
+        <p class="daemon-status"><span id="daemon-dot" class="dot"></span><span id="daemon-label">Offline</span></p>
+        <p id="daemon-detail" class="muted daemon-detail" hidden></p>
+        <div class="daemon-actions">
+          <button id="daemon-reload" type="button">Reload</button>
+          <button id="daemon-restart" type="button">Restart</button>
+          <button id="daemon-stop" type="button">Stop</button>
+          <button id="daemon-start" type="button" class="primary">Start daemon</button>
+        </div>
+      </section>
+    </aside>
+
+    <main>
+      <p id="banner" class="banner" role="status" hidden></p>
+
+      <section id="offline-view" class="view offline" hidden>
+        <h1>Daemon offline</h1>
+        <p>Start it through its launch agent, or run <code>meeseeks start -d</code> in a terminal. This window reconnects automatically.</p>
+        <div class="actions">
+          <button id="offline-start" type="button" class="primary">Start daemon</button>
+          <button id="offline-config" type="button">Edit configuration</button>
+        </div>
+        <p id="offline-error" class="muted"></p>
+      </section>
+
+      <section id="program-view" class="view" hidden>
+        <header>
+          <div class="title">
+            <h1 id="name"></h1>
+            <span id="state" class="badge"></span>
+          </div>
+        </header>
+        <div id="status-panel" class="status-panel" hidden>
+          <div class="status-text">
+            <p id="status-headline" class="status-headline"></p>
+            <p id="status-detail" class="muted"></p>
+          </div>
+          <div class="actions">
+            <button id="start" type="button" class="primary">Start</button>
+            <button id="restart" type="button">Restart</button>
+            <button id="stop" type="button">Stop</button>
+          </div>
+        </div>
+        <div class="tabs" role="tablist">
+          <button type="button" role="tab" data-tab="overview" aria-selected="true">Overview</button>
+          <button type="button" role="tab" data-tab="logs" aria-selected="false">Logs</button>
+          <button type="button" role="tab" data-tab="settings" aria-selected="false">Settings</button>
+        </div>
+        <p id="message" class="message" role="alert" hidden></p>
+
+        <div id="tab-overview" class="tab-panel" role="tabpanel">
+          <p id="not-loaded" class="muted" hidden></p>
+          <div id="cards" class="cards"></div>
+          <div id="process-section" hidden>
+            <h3>Processes</h3>
+            <table class="process-table">
+              <thead><tr><th>PID</th><th>CPU</th><th>Memory</th><th>Threads</th><th>Process</th></tr></thead>
+              <tbody id="process-rows"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="tab-logs" class="tab-panel" role="tabpanel" hidden>
+          <div id="logs" class="logs" tabindex="0" aria-label="Program logs"></div>
+        </div>
+
+        <div id="tab-settings" class="tab-panel" role="tabpanel" hidden>
+          <div id="settings-host"></div>
+        </div>
+      </section>
+
+      <section id="new-program-view" class="view" hidden>
+        <header><div class="title"><h1>New program</h1></div></header>
+        <div id="new-host" class="tab-panel"></div>
+      </section>
+
+      <section id="config-view" class="view" hidden>
+        <header>
+          <div class="title"><h1>Configuration</h1></div>
+          <div class="actions">
+            <button id="config-revert" type="button">Revert</button>
+            <button id="config-save" type="button" class="primary">Save &amp; apply</button>
+          </div>
+        </header>
+        <p id="config-path" class="muted path"></p>
+        <p id="config-message" class="message" role="alert" hidden></p>
+        <textarea id="config-text" class="editor" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="config.yaml"></textarea>
+      </section>
+    </main>
+  </div>
+
+  <template id="program-form-template">
+    <form class="program-form" novalidate>
+      <p class="message form-error" role="alert" hidden></p>
+      <fieldset>
+        <legend>Command</legend>
+        <label>Name <input name="name" required spellcheck="false"></label>
+        <label>Command <input name="command" required spellcheck="false" placeholder="python"></label>
+        <label>Arguments <textarea name="args" rows="3" spellcheck="false" placeholder="-m&#10;http.server"></textarea><small>One per line</small></label>
+        <label>Environment <textarea name="env" rows="3" spellcheck="false" placeholder="PORT=8080"></textarea><small>One KEY=value per line</small></label>
+        <label class="check"><input type="checkbox" name="keep_stdin_open"> Keep stdin open</label>
+      </fieldset>
+      <fieldset>
+        <legend>Schedule</legend>
+        <label>Run every <input name="interval" placeholder="30s"><small>Leave empty to run once</small></label>
+        <label>Initial delay <input name="initial_delay" placeholder="5s"></label>
+        <label>Deadline <input name="deadline" placeholder="5m"><small>Kill a run after this long</small></label>
+        <label>Kill grace <input name="kill_grace" placeholder="10s"><small>Time between SIGTERM and SIGKILL</small></label>
+      </fieldset>
+      <fieldset>
+        <legend>Retries</legend>
+        <label>Retry count <input name="retry_count" type="number" min="0" step="1" placeholder="0"></label>
+        <label>Retry delay <input name="retry_delay" placeholder="5s"></label>
+      </fieldset>
+      <fieldset>
+        <legend>Output</legend>
+        <label>Stdout file <input name="stdout" spellcheck="false" placeholder="/path/to/stdout.log"></label>
+        <label>Stderr file <input name="stderr" spellcheck="false" placeholder="/path/to/stderr.log"></label>
+        <label>Buffer limit <input name="buffer_size_limit" placeholder="1MB"><small>B, KB, MB, GB or TB</small></label>
+      </fieldset>
+      <fieldset>
+        <legend>Callbacks</legend>
+        <label>On success <input name="on_success_callback" spellcheck="false" placeholder="executable"></label>
+        <label>Arguments <textarea name="on_success_callback_args" rows="2" spellcheck="false"></textarea><small>One per line</small></label>
+        <label>On failure <input name="on_failure_callback" spellcheck="false" placeholder="executable"></label>
+        <label>Arguments <textarea name="on_failure_callback_args" rows="2" spellcheck="false"></textarea><small>One per line</small></label>
+      </fieldset>
+      <p class="muted form-note">Saving rewrites config.yaml and reloads the daemon. Only changed programs restart.</p>
+      <div class="form-actions">
+        <button type="button" class="danger" data-action="delete">Delete program</button>
+        <button type="button" data-action="revert">Revert</button>
+        <button type="submit" class="primary">Save &amp; apply</button>
+      </div>
+    </form>
+  </template>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

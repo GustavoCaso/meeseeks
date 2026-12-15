@@ -1,0 +1,59 @@
+version: '3'
+
+# macOS build of the desktop app, based on the Wails v3 darwin Taskfile.
+# Commands run in gui/, the directory of the Taskfile that includes this one.
+
+vars:
+  # Keep in step with LSMinimumSystemVersion in packaging/Info.plist.
+  MIN_MACOS: '12.0'
+  APP_BUNDLE: '{{.BIN_DIR}}/{{.APP_NAME}}.app'
+
+tasks:
+  build:
+    summary: Builds the app binary for one architecture (ARCH) into OUTPUT
+    internal: true
+    cmds:
+      - mkdir -p "{{.BIN_DIR}}"
+      - go build -tags production -trimpath -ldflags="-s -w" -o "{{.OUTPUT}}" .
+    env:
+      GOOS: darwin
+      GOARCH: '{{.ARCH}}'
+      CGO_ENABLED: '1'
+      CGO_CFLAGS: '-mmacosx-version-min={{.MIN_MACOS}}'
+      CGO_LDFLAGS: '-mmacosx-version-min={{.MIN_MACOS}}'
+      MACOSX_DEPLOYMENT_TARGET: '{{.MIN_MACOS}}'
+
+  build:universal:
+    summary: Builds a universal (arm64 + amd64) app binary
+    internal: true
+    deps:
+      - task: build
+        vars:
+          ARCH: amd64
+          OUTPUT: '{{.BIN_DIR}}/{{.APP_NAME}}-amd64'
+      - task: build
+        vars:
+          ARCH: arm64
+          OUTPUT: '{{.BIN_DIR}}/{{.APP_NAME}}-arm64'
+    cmds:
+      - lipo -create -output "{{.BIN_DIR}}/{{.APP_NAME}}" "{{.BIN_DIR}}/{{.APP_NAME}}-amd64" "{{.BIN_DIR}}/{{.APP_NAME}}-arm64"
+      - rm "{{.BIN_DIR}}/{{.APP_NAME}}-amd64" "{{.BIN_DIR}}/{{.APP_NAME}}-arm64"
+
+  package:
+    summary: Packages a universal Meeseeks.app into dist/
+    deps:
+      - task: build:universal
+    cmds:
+      - rm -rf "{{.APP_BUNDLE}}"
+      - mkdir -p "{{.APP_BUNDLE}}/Contents/MacOS" "{{.APP_BUNDLE}}/Contents/Resources"
+      - cp packaging/Info.plist "{{.APP_BUNDLE}}/Contents/Info.plist"
+      - cp packaging/Meeseeks.icns "{{.APP_BUNDLE}}/Contents/Resources/Meeseeks.icns"
+      - mv "{{.BIN_DIR}}/{{.APP_NAME}}" "{{.APP_BUNDLE}}/Contents/MacOS/{{.APP_NAME}}"
+      - |
+        if [ -n "{{.VERSION}}" ]; then
+          plutil -replace CFBundleShortVersionString -string "{{.VERSION}}" "{{.APP_BUNDLE}}/Contents/Info.plist"
+          plutil -replace CFBundleVersion -string "{{.VERSION}}" "{{.APP_BUNDLE}}/Contents/Info.plist"
+        fi
+      # Ad-hoc signature only (arm64 code must be signed to run). Not a Developer ID signature.
+      - codesign --force --deep --sign - "{{.APP_BUNDLE}}"
+      - codesign --verify --deep --strict "{{.APP_BUNDLE}}"

@@ -2,3 +2,9 @@ coverage.out
 coverage.html
 # Added by goreleaser init:
 dist/
+
+# Desktop app build binary
+/gui/gui
+
+# wails3 CLI installed by `make gui-wails3`
+/gui/.bin/
