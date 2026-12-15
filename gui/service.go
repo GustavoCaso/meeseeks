@@ -29,6 +29,9 @@ const (
 	eventLogs    = "logs"
 	eventLogsEnd = "logs:end"
 	eventShown   = "window:shown"
+	// eventReloaded tells the frontend the daemon replaced changed programs. A log
+	// stream stays attached to the instance it subscribed to, so it must reconnect.
+	eventReloaded = "reloaded"
 
 	stateRunning = "running"
 	stateError   = "error"

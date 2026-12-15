@@ -454,6 +454,12 @@ Events.On("logs:end", (event) => {
   if (event.data.stream === stream) streamLive = false;
 });
 
+// A reload replaces changed programs, and a log stream stays attached to the
+// instance it subscribed to, so follow the selected program again.
+Events.On("reloaded", () => {
+  if (snapshot.online && view.kind === "program" && selectedProgram()) follow(view.name);
+});
+
 Events.On("window:shown", async () => {
   try {
     snapshot = await Service.Snapshot();

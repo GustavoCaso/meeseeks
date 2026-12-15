@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -80,6 +81,29 @@ func TestRefreshIncludesDaemonPID(t *testing.T) {
 	offline.refresh(t.Context())
 	if got := offline.Snapshot(); got.Online || got.PID != 0 {
 		t.Fatalf("offline snapshot = %+v", got)
+	}
+}
+
+func TestReloadAnnouncesSuccess(t *testing.T) {
+	client := &fakeClient{reloadResp: &server.Response{Success: true}}
+	service := NewService(client, "")
+	var events []string
+	service.emit = func(name string, _ any) { events = append(events, name) }
+
+	if err := service.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(events, eventReloaded) {
+		t.Fatalf("events = %v, want %q", events, eventReloaded)
+	}
+
+	events = nil
+	client.reloadResp = &server.Response{Success: false, Error: "boom"}
+	if err := service.Reload(); err == nil {
+		t.Fatal("Reload() error = nil")
+	}
+	if slices.Contains(events, eventReloaded) {
+		t.Fatalf("events = %v after a failed reload", events)
 	}
 }
 

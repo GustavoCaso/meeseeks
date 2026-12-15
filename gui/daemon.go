@@ -82,9 +82,16 @@ func launchctlMessage(out string, err error) string {
 func (s *Service) Reload() error {
 	ctx, cancel := s.actionContext()
 	defer cancel()
-	defer s.refresh(ctx)
 
-	return checkResponse(s.client.Reload(ctx, reloadTimeout))
+	err := checkResponse(s.client.Reload(ctx, reloadTimeout))
+	// Refresh before announcing the reload, so the frontend reconnects with the new
+	// program list.
+	s.refresh(ctx)
+	if err != nil {
+		return err
+	}
+	s.emit(eventReloaded, nil)
+	return nil
 }
 
 // StopDaemon shuts the daemon down and waits until it is gone.
