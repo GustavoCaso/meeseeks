@@ -358,3 +358,23 @@ func TestConfigEditorSaveSucceedsWhenReReadFails(t *testing.T) {
 		t.Fatalf("result = %+v", result)
 	}
 }
+
+func TestConfigEditorSaveLeavesNoTemporaryFiles(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte(sampleConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	editor := NewConfigEditor(path, (&fakeReload{}).reload)
+	doc := mustLoad(t, editor)
+	if _, err := editor.DeleteProgram("health", doc.Revision); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "config.yaml" {
+		t.Fatalf("entries = %v, want only config.yaml", entries)
+	}
+}

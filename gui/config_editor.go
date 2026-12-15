@@ -133,11 +133,7 @@ func (e *ConfigEditor) update(
 		return SaveResult{}, err
 	}
 
-	// WriteFile follows a symlinked config and keeps the mode of an existing file.
-	if err = os.MkdirAll(filepath.Dir(e.path), configDirMode); err != nil {
-		return SaveResult{}, fmt.Errorf("failed to write %s: %w", e.path, err)
-	}
-	if err = os.WriteFile(e.path, updated, configFileMode); err != nil {
+	if err = writeFileAtomic(e.path, updated); err != nil {
 		return SaveResult{}, fmt.Errorf("failed to write %s: %w", e.path, err)
 	}
 
@@ -153,4 +149,53 @@ func (e *ConfigEditor) update(
 		)
 	}
 	return result, nil
+}
+
+// writeFileAtomic replaces the file at path with data, so readers and a failed write
+// never see a partial file. A symlinked path keeps its link: the file it points to is
+// replaced. An existing file keeps its mode; a new one gets configFileMode.
+func writeFileAtomic(path string, data []byte) error {
+	target := path
+	mode := os.FileMode(configFileMode)
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		target = resolved
+		info, statErr := os.Stat(target)
+		if statErr != nil {
+			return statErr
+		}
+		mode = info.Mode().Perm()
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+
+	dir := filepath.Dir(target)
+	if err := os.MkdirAll(dir, configDirMode); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(target)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer func() {
+		// After a successful rename the temporary name is gone and this is a no-op.
+		_ = os.Remove(tmpName)
+	}()
+
+	if _, err = tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err = tmp.Chmod(mode); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err = tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err = tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, target)
 }
