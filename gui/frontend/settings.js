@@ -27,8 +27,8 @@ async function load() {
 }
 
 function savedBanner(result, text) {
-  if (result.reloaded) showBanner(text);
-  else showBanner(result.warning, "warning");
+  if (result.warning) showBanner(result.warning, "warning");
+  else showBanner(text);
 }
 
 function renderConfig() {
