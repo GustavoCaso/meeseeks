@@ -106,6 +106,9 @@ type Service struct {
 	emit         func(name string, data any)
 	onState      func(Snapshot)
 
+	// updateMu serializes fetching, committing and publishing state, so an older fetch
+	// from a concurrent poll or refresh cannot overwrite or be emitted after a newer one.
+	updateMu sync.Mutex
 	mu       sync.RWMutex
 	snapshot Snapshot
 	baseCtx  context.Context //nolint:containedctx // Bound to the application lifetime.
@@ -293,6 +296,9 @@ func (s *Service) refresh(ctx context.Context) {
 }
 
 func (s *Service) update(ctx context.Context, sample bool) {
+	s.updateMu.Lock()
+	defer s.updateMu.Unlock()
+
 	// A finished action may hold an expired context, but the UI still needs fresh state.
 	reqCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), requestTimeout)
 	defer cancel()
