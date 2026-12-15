@@ -105,7 +105,7 @@ go install github.com/GustavoCaso/meeseeks/cmd/meeseeks@latest
 ### Desktop app (macOS)
 
 Each release also ships `Meeseeks.app`, a menu bar client for the daemon, as
-one universal build for Apple silicon and Intel Macs (macOS 11 or later).
+one universal build for Apple silicon and Intel Macs (macOS 12 or later).
 Install the CLI too: the app talks to its daemon.
 
 ```bash
