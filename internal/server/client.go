@@ -52,6 +52,16 @@ func (c *Client) Statistics(ctx context.Context, programName string) (*Response,
 	return c.sendRequest(ctx, "/statistics", params)
 }
 
+// StatisticsWithoutLogs is Statistics without each program's stdout and stderr. A
+// daemon that predates the logs parameter ignores it and includes them.
+func (c *Client) StatisticsWithoutLogs(ctx context.Context, programName string) (*Response, error) {
+	params := map[string]string{"logs": "false"}
+	if programName != "" {
+		params["program"] = programName
+	}
+	return c.sendRequest(ctx, "/statistics", params)
+}
+
 func (c *Client) Logs(ctx context.Context, programName string) (*Response, error) {
 	params := map[string]string{
 		"program": programName,

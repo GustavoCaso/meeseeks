@@ -31,7 +31,7 @@ type fakeClient struct {
 	waitDelay     time.Duration
 }
 
-func (f *fakeClient) Statistics(context.Context, string) (*server.Response, error) {
+func (f *fakeClient) StatisticsWithoutLogs(context.Context, string) (*server.Response, error) {
 	if f.statsErr != nil {
 		return nil, f.statsErr
 	}

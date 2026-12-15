@@ -206,20 +206,34 @@ func (s *Server) handleStatistics(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 
 	programName := r.URL.Query().Get("program")
+	// logs=false leaves out stdout and stderr, which can be large, for clients that
+	// poll statistics and read logs another way.
+	withoutLogs := r.URL.Query().Get("logs") == "false"
 
-	var resp Response
 	if programName == "" {
 		stats := s.meeseeks.Statistics()
-		resp = Response{Success: true, Data: stats}
-	} else {
-		stats, err := s.meeseeks.Statistic(programName)
-		if err != nil {
-			resp = Response{Success: false, Error: err.Error()}
-		} else {
-			resp = Response{Success: true, Data: stats}
+		for name, stat := range stats {
+			stats[name] = withLogs(stat, !withoutLogs)
 		}
+		handleResponse(w, Response{Success: true, Data: stats})
+		return
 	}
-	handleResponse(w, resp)
+
+	stats, err := s.meeseeks.Statistic(programName)
+	if err != nil {
+		handleResponse(w, Response{Success: false, Error: err.Error()})
+		return
+	}
+	handleResponse(w, Response{Success: true, Data: withLogs(stats, !withoutLogs)})
+}
+
+// withLogs returns stat, without its stdout and stderr unless include is set.
+func withLogs(stat meeseeks.Statistics, include bool) meeseeks.Statistics {
+	if !include {
+		stat.Stdout = ""
+		stat.Stderr = ""
+	}
+	return stat
 }
 
 //nolint:gocognit //The complexity is acceptable

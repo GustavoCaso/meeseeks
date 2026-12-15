@@ -91,6 +91,47 @@ func TestServer_HTTPHandlers(t *testing.T) {
 			},
 		},
 		{
+			name: "statistics without logs",
+			testFn: func(t *testing.T, client *Client) {
+				stdout := func(resp *Response) any {
+					stats, _ := resp.Data.(map[string]any)
+					program, _ := stats["test-program1"].(map[string]any)
+					return program["stdout"]
+				}
+				deadline := time.Now().Add(5 * time.Second)
+				for {
+					resp, err := client.Statistics(t.Context(), "")
+					if err != nil {
+						t.Fatalf("Statistics() unexpected error = %v", err)
+					}
+					if out, _ := stdout(resp).(string); out != "" {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("test-program1 produced no stdout")
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+
+				resp, err := client.StatisticsWithoutLogs(t.Context(), "")
+				if err != nil || !resp.Success {
+					t.Fatalf("StatisticsWithoutLogs() = %+v, %v", resp, err)
+				}
+				if out := stdout(resp); out != "" {
+					t.Fatalf("stdout = %q, want it left out", out)
+				}
+
+				resp, err = client.StatisticsWithoutLogs(t.Context(), "test-program1")
+				if err != nil || !resp.Success {
+					t.Fatalf("StatisticsWithoutLogs(program) = %+v, %v", resp, err)
+				}
+				program, _ := resp.Data.(map[string]any)
+				if program["stdout"] != "" || program["program_name"] != "test-program1" {
+					t.Fatalf("program = %v", program)
+				}
+			},
+		},
+		{
 			name: "statistics nonexistent program",
 			testFn: func(t *testing.T, client *Client) {
 				resp, err := client.Statistics(t.Context(), "nonexistent")

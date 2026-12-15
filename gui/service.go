@@ -45,7 +45,7 @@ var ansiEscape = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?
 
 // daemonClient is the part of server.Client the GUI depends on.
 type daemonClient interface {
-	Statistics(ctx context.Context, programName string) (*server.Response, error)
+	StatisticsWithoutLogs(ctx context.Context, programName string) (*server.Response, error)
 	FollowLogs(ctx context.Context, programName string, previous bool, lines chan []byte) error
 	Stop(ctx context.Context, programName, timeout string) (*server.Response, error)
 	RunProgram(ctx context.Context, programName string, async bool) (*server.Response, error)
@@ -333,7 +333,8 @@ func (s *Service) update(ctx context.Context, sample bool) {
 }
 
 func (s *Service) fetch(ctx context.Context) Snapshot {
-	resp, err := s.client.Statistics(ctx, "")
+	// Polling never shows logs, so it leaves out the possibly unbounded output buffers.
+	resp, err := s.client.StatisticsWithoutLogs(ctx, "")
 	if err == nil {
 		err = responseError(resp)
 	}

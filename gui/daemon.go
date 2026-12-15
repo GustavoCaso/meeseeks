@@ -203,7 +203,7 @@ func (s *Service) waitOnline(ctx context.Context) error {
 	defer ticker.Stop()
 
 	for {
-		if checkResponse(s.client.Statistics(ctx, "")) == nil {
+		if checkResponse(s.client.StatisticsWithoutLogs(ctx, "")) == nil {
 			return nil
 		}
 		select {
