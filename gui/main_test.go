@@ -4,6 +4,8 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -35,5 +37,47 @@ func TestFrontendServesBindings(t *testing.T) {
 		if !strings.Contains(contentType, "javascript") {
 			t.Errorf("GET %s: Content-Type %q, want JavaScript", path, contentType)
 		}
+	}
+}
+
+func TestConfigDirPrefersEnvironmentThenLaunchAgent(t *testing.T) {
+	loginDir := t.TempDir()
+	t.Setenv("MEESEEKS_TEST_LOGIN_DIR", loginDir)
+	t.Setenv("MEESEEKS_CONFIG_DIR", "")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	if got, want := configDir(), filepath.Join(home, ".config", "meeseeks"); got != want {
+		t.Fatalf("without an agent: configDir() = %q, want %q", got, want)
+	}
+
+	agentDir := "/Users/someone/custom meeseeks"
+	plist := `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.meeseeks</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>MEESEEKS_CONFIG_DIR</key>
+        <string>` + agentDir + `</string>
+    </dict>
+</dict>
+</plist>`
+	if err := os.WriteFile(
+		filepath.Join(loginDir, "com.meeseeks.plist"),
+		[]byte(plist),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if got := configDir(); got != agentDir {
+		t.Fatalf("with an agent: configDir() = %q, want %q", got, agentDir)
+	}
+
+	t.Setenv("MEESEEKS_CONFIG_DIR", "/from/env")
+	if got := configDir(); got != "/from/env" {
+		t.Fatalf("with the environment set: configDir() = %q", got)
 	}
 }

@@ -2,17 +2,23 @@
 package main
 
 import (
+	"context"
 	"embed"
 	"io/fs"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 
+	"github.com/GustavoCaso/meeseeks/internal/login"
 	"github.com/GustavoCaso/meeseeks/internal/server"
 )
+
+const plutilPath = "/usr/bin/plutil"
 
 //go:embed all:frontend
 var frontendFiles embed.FS
@@ -85,11 +91,32 @@ func main() {
 	}
 }
 
-// configDir mirrors getMeeseeksDir in cmd/meeseeks.
+// configDir mirrors getMeeseeksDir in cmd/meeseeks, with one addition. An app opened
+// from Finder does not inherit the shell's MEESEEKS_CONFIG_DIR, so when it is unset the
+// directory saved in the launch agent is used: that is the daemon the agent runs.
 func configDir() string {
 	if dir := os.Getenv("MEESEEKS_CONFIG_DIR"); dir != "" {
 		return dir
 	}
+	if dir := agentConfigDir(login.LaunchAgentPath()); dir != "" {
+		return dir
+	}
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".config", "meeseeks")
+}
+
+// agentConfigDir returns MEESEEKS_CONFIG_DIR from the launch agent plist at path, or ""
+// when the plist is missing or does not set it.
+func agentConfigDir(path string) string {
+	if _, err := os.Stat(path); err != nil {
+		return ""
+	}
+	out, err := exec.CommandContext(
+		context.Background(),
+		plutilPath, "-extract", "EnvironmentVariables.MEESEEKS_CONFIG_DIR", "raw", "-o", "-", path,
+	).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }

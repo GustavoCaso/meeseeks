@@ -106,7 +106,9 @@ go install github.com/GustavoCaso/meeseeks/cmd/meeseeks@latest
 
 Each release also ships `Meeseeks.app`, a menu bar client for the daemon, as
 one universal build for Apple silicon and Intel Macs (macOS 12 or later).
-Install the CLI too: the app talks to its daemon.
+Install the CLI too: the app talks to its daemon. The app uses
+`MEESEEKS_CONFIG_DIR` when it is set; otherwise it uses the directory saved in
+the launch agent by `meeseeks start-at-login enable`, then `~/.config/meeseeks`.
 
 ```bash
 VERSION=0.3.0 FILE=meeseeks-gui_v${VERSION}_darwin-universal.zip
