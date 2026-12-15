@@ -14,7 +14,10 @@ type fakeClient struct {
 	stopCtxs    []context.Context
 	runCalls    int
 	followCalls int
-	statsData   any
+	// followBlocks makes FollowLogs wait for its context, like a daemon that has no
+	// output to send yet.
+	followBlocks bool
+	statsData    any
 
 	statsErr      error
 	reloadResp    *server.Response
@@ -38,8 +41,12 @@ func (f *fakeClient) Statistics(context.Context, string) (*server.Response, erro
 	return &server.Response{Success: true, Data: map[string]any{}}, nil
 }
 
-func (f *fakeClient) FollowLogs(context.Context, string, bool, chan []byte) error {
+func (f *fakeClient) FollowLogs(ctx context.Context, _ string, _ bool, _ chan []byte) error {
 	f.followCalls++
+	if f.followBlocks {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	return nil
 }
 
@@ -211,6 +218,29 @@ func TestStopRestartAndReloadHaveNoDeadline(t *testing.T) {
 	for _, ctx := range append(client.stopCtxs, client.reloadCtx) {
 		if _, has := ctx.Deadline(); has {
 			t.Fatal("action context has a deadline; kill_grace can outlast it")
+		}
+	}
+}
+
+func TestStopLogsCancelsAStreamThatIsStillConnecting(t *testing.T) {
+	service := NewService(&fakeClient{followBlocks: true}, "")
+
+	done := make(chan error, 1)
+	go func() { done <- service.FollowLogs("quiet", 1) }()
+
+	// StopLogs must not wait for the connection, and it must end it.
+	deadline := time.After(2 * time.Second)
+	for {
+		service.StopLogs()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("FollowLogs() error = %v, want nil for a cancelled stream", err)
+			}
+			return
+		case <-deadline:
+			t.Fatal("FollowLogs did not return after StopLogs")
+		case <-time.After(10 * time.Millisecond):
 		}
 	}
 }

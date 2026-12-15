@@ -198,13 +198,12 @@ func (s *Service) Restart(name string) error {
 // can discard batches from a stream it has already left.
 func (s *Service) FollowLogs(name string, stream int) error {
 	s.logMu.Lock()
-	defer s.logMu.Unlock()
-
 	if s.cancelLogs != nil {
 		s.cancelLogs()
 		s.cancelLogs = nil
 	}
 	if s.logsPaused {
+		s.logMu.Unlock()
 		return nil
 	}
 
@@ -212,14 +211,23 @@ func (s *Service) FollowLogs(name string, stream int) error {
 	base := s.baseCtx
 	s.mu.RUnlock()
 
+	// Publish the cancel function before connecting and release the lock while
+	// connecting: the daemon may not answer until the program logs, and switching
+	// streams, StopLogs and pauseLogs must still be able to cancel this one.
 	ctx, cancel := context.WithCancel(base)
+	s.cancelLogs = cancel
+	s.logMu.Unlock()
+
 	lines := make(chan []byte, maxLogBatch)
 	if err := s.client.FollowLogs(ctx, name, true, lines); err != nil {
 		cancel()
+		if ctx.Err() != nil {
+			// A newer stream, StopLogs or pauseLogs cancelled this one.
+			return nil //nolint:nilerr // A cancelled stream is not a failure.
+		}
 		return err
 	}
 
-	s.cancelLogs = cancel
 	go s.pumpLogs(ctx, cancel, stream, lines)
 	return nil
 }
