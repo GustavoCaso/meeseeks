@@ -185,7 +185,9 @@ function renderProgram() {
   ui.restart.title = program?.interval
     ? "Restart is unavailable for scheduled programs: it would cancel the schedule."
     : "";
-  ui.stop.disabled = !running || pendingAction;
+  // Stop also cancels supervision: a pending initial_delay or the schedule between
+  // runs. So it stays available for any loaded program, not only a running one.
+  ui.stop.disabled = !program || pendingAction;
   ui.start.hidden = running;
 
   for (const tab of document.querySelectorAll("[data-tab]")) {
