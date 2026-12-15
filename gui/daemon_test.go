@@ -52,6 +52,10 @@ func bootstrapCall() string {
 	return fmt.Sprintf("bootstrap gui/%d %s", os.Getuid(), login.LaunchAgentPath())
 }
 
+func printCall() string {
+	return fmt.Sprintf("print gui/%d/%s", os.Getuid(), login.LaunchAgentLabel)
+}
+
 const notFound = `Could not find service "com.meeseeks" in domain for user gui: 501`
 
 func newDaemonService(
@@ -249,13 +253,16 @@ func TestWaitOnlineTimesOut(t *testing.T) {
 
 func TestRestartDaemonStopsThenStarts(t *testing.T) {
 	client := &fakeClient{}
-	service, ctl := newDaemonService(client, map[string]launchctlResult{kickstartCall(): {}})
+	service, ctl := newDaemonService(client, map[string]launchctlResult{
+		printCall():     {},
+		kickstartCall(): {},
+	})
 	waitsAtKickstart := -1
 	ctl.onCall = func() { waitsAtKickstart = client.waitCalls }
 	if err := service.RestartDaemon(); err != nil {
 		t.Fatal(err)
 	}
-	if client.shutdownCalls != 1 || waitsAtKickstart != 1 || len(ctl.calls) != 1 {
+	if client.shutdownCalls != 1 || waitsAtKickstart != 1 || len(ctl.calls) != 2 {
 		t.Fatalf(
 			"shutdowns=%d waitsAtKickstart=%d calls=%v",
 			client.shutdownCalls,
@@ -267,7 +274,10 @@ func TestRestartDaemonStopsThenStarts(t *testing.T) {
 
 func TestRestartDaemonGivesStartItsOwnBudget(t *testing.T) {
 	client := &fakeClient{waitDelay: 80 * time.Millisecond}
-	service, _ := newDaemonService(client, map[string]launchctlResult{kickstartCall(): {}})
+	service, _ := newDaemonService(client, map[string]launchctlResult{
+		printCall():     {},
+		kickstartCall(): {},
+	})
 	service.stopTimeout = 100 * time.Millisecond
 	service.startTimeout = time.Second
 	run := service.launchctl
@@ -287,12 +297,43 @@ func TestRestartDaemonGivesStartItsOwnBudget(t *testing.T) {
 	}
 }
 
+func TestRestartDaemonKeepsDaemonRunningWithoutLaunchAgent(t *testing.T) {
+	t.Setenv("MEESEEKS_TEST_LOGIN_DIR", t.TempDir())
+	client := &fakeClient{}
+	service, _ := newDaemonService(client, map[string]launchctlResult{
+		printCall(): {out: notFound, err: errors.New("exit status 113")},
+	})
+	err := service.RestartDaemon()
+	if err == nil || !strings.Contains(err.Error(), "not installed") || client.shutdownCalls != 0 {
+		t.Fatalf("err = %v shutdowns = %d", err, client.shutdownCalls)
+	}
+}
+
+func TestRestartDaemonBootstrapsAnUnloadedLaunchAgent(t *testing.T) {
+	t.Setenv("MEESEEKS_TEST_LOGIN_DIR", t.TempDir())
+	if err := os.WriteFile(login.LaunchAgentPath(), []byte("plist"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	client := &fakeClient{}
+	service, ctl := newDaemonService(client, map[string]launchctlResult{
+		printCall():     {out: notFound, err: errors.New("exit status 113")},
+		kickstartCall(): {out: notFound, err: errors.New("exit status 113")},
+		bootstrapCall(): {},
+	})
+	if err := service.RestartDaemon(); err != nil {
+		t.Fatal(err)
+	}
+	if client.shutdownCalls != 1 || len(ctl.calls) != 3 {
+		t.Fatalf("shutdowns = %d calls = %v", client.shutdownCalls, ctl.calls)
+	}
+}
+
 func TestRestartDaemonDoesNotStartWhenStopFails(t *testing.T) {
 	client := &fakeClient{shutdownErr: errors.New("meeseeks server not running (socket not found)")}
-	service, ctl := newDaemonService(client, nil)
+	service, ctl := newDaemonService(client, map[string]launchctlResult{printCall(): {}})
 	err := service.RestartDaemon()
 	if err == nil || err.Error() != "meeseeks server not running (socket not found)" ||
-		len(ctl.calls) != 0 {
+		len(ctl.calls) != 1 {
 		t.Fatalf("err = %v calls = %v", err, ctl.calls)
 	}
 }

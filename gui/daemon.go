@@ -114,13 +114,22 @@ func (s *Service) StartDaemon() error {
 
 // RestartDaemon stops the daemon, then starts it again.
 func (s *Service) RestartDaemon() error {
+	// Only the launch agent can start the daemon again, so check for it before stopping:
+	// a daemon started with meeseeks start -d would otherwise stay down.
+	checkCtx, cancelCheck := s.requestContext()
+	err := s.checkAgent(checkCtx)
+	cancelCheck()
+	if err != nil {
+		return err
+	}
+
 	// Stop and start each get their own time budget, so a slow stop cannot shorten the
 	// wait for the daemon to answer, and each timeout message names the right duration.
 	stopCtx, cancelStop := s.timeoutContext(s.stopTimeout)
 	defer cancelStop()
 	defer s.refresh(stopCtx)
 
-	if err := s.stopDaemon(stopCtx); err != nil {
+	if err = s.stopDaemon(stopCtx); err != nil {
 		return err
 	}
 
@@ -151,6 +160,26 @@ func (s *Service) startDaemon(ctx context.Context) error {
 		return err
 	}
 	return s.waitOnline(ctx)
+}
+
+// checkAgent reports an error unless startAgent can start the daemon: the launch
+// agent is loaded, or its plist exists so it can be bootstrapped.
+func (s *Service) checkAgent(ctx context.Context) error {
+	domain := "gui/" + strconv.Itoa(os.Getuid())
+	out, err := s.launchctl(ctx, "print", domain+"/"+login.LaunchAgentLabel)
+	if err == nil {
+		return nil
+	}
+	if !strings.Contains(out, serviceNotFound) {
+		return errors.New("the meeseeks launch agent could not be checked (" +
+			launchctlMessage(out, err) + "), so the daemon was not restarted")
+	}
+	if _, statErr := os.Stat(login.LaunchAgentPath()); statErr != nil {
+		return errors.New("the daemon was not restarted: only the meeseeks launch agent " +
+			"can start it again, and it is not installed; run meeseeks start-at-login enable " +
+			"in a terminal, or restart the daemon there")
+	}
+	return nil
 }
 
 func (s *Service) startAgent(ctx context.Context) error {
