@@ -39,6 +39,22 @@ test("programToForm round-trips through formToProgram", () => {
   assert.equal(programToForm(undefined).name, "");
 });
 
+test("formToProgram keeps unchanged list values exactly", () => {
+  const original = {
+    name: "web", command: "sh", args: ["", " padded ", "two\nlines"], env: ["A= 1 "],
+  };
+  const values = programToForm(original);
+  values.interval = "5m";
+  const back = formToProgram(values, original);
+  assert.deepEqual(back.args, original.args);
+  assert.deepEqual(back.env, original.env);
+  assert.notEqual(back.args, original.args);
+  assert.equal(back.interval, "5m");
+
+  values.args = "-c\n echo hi ";
+  assert.deepEqual(formToProgram(values, original).args, ["-c", "echo hi"]);
+});
+
 test("sparklinePoints scales to the largest value", () => {
   assert.equal(sparklinePoints([], 100, 40), "");
   assert.equal(sparklinePoints([5], 100, 40), "0,0 100,0");

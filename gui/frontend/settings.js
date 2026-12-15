@@ -74,13 +74,13 @@ function showFormError(form, text) {
   box.hidden = text === "";
 }
 
-function collect(form) {
+function collect(form, original) {
   const values = {};
   for (const control of form.elements) {
     if (!control.name) continue;
     values[control.name] = control.type === "checkbox" ? control.checked : control.value;
   }
-  return formToProgram(values);
+  return formToProgram(values, original);
 }
 
 function mountForm(host, { program, isNew }) {
@@ -103,7 +103,7 @@ function mountForm(host, { program, isNew }) {
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const collected = collect(form);
+    const collected = collect(form, program);
     if (collected.name === "" || collected.command === "") {
       showFormError(form, "Name and command are required.");
       return;

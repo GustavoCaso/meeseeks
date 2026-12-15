@@ -9,10 +9,18 @@ function splitLines(v) {
 }
 
 // formToProgram converts form values to a ProgramConfig object with every key.
-export function formToProgram(values) {
+// original is the program the form was filled from. A list field whose text is
+// unchanged keeps original's values exactly: one line per item cannot represent
+// empty items, surrounding spaces or embedded newlines, and an unrelated edit
+// must not rewrite them.
+export function formToProgram(values, original = {}) {
   const program = {};
   for (const key of TEXT_FIELDS) program[key] = String(values[key] ?? "").trim();
-  for (const key of LIST_FIELDS) program[key] = splitLines(values[key]);
+  for (const key of LIST_FIELDS) {
+    const before = original?.[key] ?? [];
+    const text = String(values[key] ?? "");
+    program[key] = text === before.join("\n") ? [...before] : splitLines(text);
+  }
   const retries = Number.parseInt(String(values.retry_count ?? "").trim(), 10);
   program.retry_count = Number.isNaN(retries) ? 0 : retries;
   program.keep_stdin_open = values.keep_stdin_open === true;
