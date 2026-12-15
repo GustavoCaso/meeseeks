@@ -214,9 +214,10 @@ func TestWaitOnlineTimesOut(t *testing.T) {
 		&fakeClient{statsErr: errors.New("meeseeks server not running (socket not found)")},
 		"",
 	)
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	service.startTimeout = 50 * time.Millisecond
+	ctx, cancel := context.WithTimeout(t.Context(), service.startTimeout)
 	defer cancel()
-	want := "the daemon did not answer within 1m0s of starting; check meeseeks.error.log next to config.yaml"
+	want := "the daemon did not answer within 50ms of starting; check meeseeks.error.log next to config.yaml"
 	if err := service.waitOnline(ctx); err == nil || err.Error() != want {
 		t.Fatalf("waitOnline() error = %v", err)
 	}
@@ -237,6 +238,28 @@ func TestRestartDaemonStopsThenStarts(t *testing.T) {
 			waitsAtKickstart,
 			ctl.calls,
 		)
+	}
+}
+
+func TestRestartDaemonGivesStartItsOwnBudget(t *testing.T) {
+	client := &fakeClient{waitDelay: 80 * time.Millisecond}
+	service, _ := newDaemonService(client, map[string]launchctlResult{kickstartCall(): {}})
+	service.stopTimeout = 100 * time.Millisecond
+	service.startTimeout = time.Second
+	run := service.launchctl
+	var startBudget time.Duration
+	service.launchctl = func(ctx context.Context, args ...string) (string, error) {
+		if deadline, ok := ctx.Deadline(); ok {
+			startBudget = time.Until(deadline)
+		}
+		return run(ctx, args...)
+	}
+	if err := service.RestartDaemon(); err != nil {
+		t.Fatal(err)
+	}
+	// The stop used most of its 100ms; the start must still get close to its full second.
+	if startBudget < 900*time.Millisecond {
+		t.Fatalf("start budget = %s, want close to %s", startBudget, service.startTimeout)
 	}
 }
 

@@ -100,8 +100,11 @@ type Service struct {
 	// launchctl runs /bin/launchctl. main sets it to runLaunchctl; the default fails, so tests
 	// never reach the real agent.
 	launchctl func(ctx context.Context, args ...string) (string, error)
-	emit      func(name string, data any)
-	onState   func(Snapshot)
+	// stopTimeout and startTimeout bound the daemon actions. Tests shorten them.
+	stopTimeout  time.Duration
+	startTimeout time.Duration
+	emit         func(name string, data any)
+	onState      func(Snapshot)
 
 	mu       sync.RWMutex
 	snapshot Snapshot
@@ -122,10 +125,12 @@ func NewService(client daemonClient, pidFile string) *Service {
 		launchctl: func(context.Context, ...string) (string, error) {
 			return "", errNoLaunchctl
 		},
-		emit:    func(string, any) {},
-		onState: func(Snapshot) {},
-		baseCtx: context.Background(),
-		history: map[string]usageHistory{},
+		stopTimeout:  daemonStopTimeout,
+		startTimeout: daemonStartTimeout,
+		emit:         func(string, any) {},
+		onState:      func(Snapshot) {},
+		baseCtx:      context.Background(),
+		history:      map[string]usageHistory{},
 	}
 }
 
@@ -267,12 +272,18 @@ func (s *Service) poll(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			s.refresh(ctx)
+			s.update(ctx, true)
 		}
 	}
 }
 
+// refresh fetches fresh state after an action. It does not add a usage sample, so the
+// charts keep one sample per poll interval.
 func (s *Service) refresh(ctx context.Context) {
+	s.update(ctx, false)
+}
+
+func (s *Service) update(ctx context.Context, sample bool) {
 	// A finished action may hold an expired context, but the UI still needs fresh state.
 	reqCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), requestTimeout)
 	defer cancel()
@@ -280,7 +291,11 @@ func (s *Service) refresh(ctx context.Context) {
 	next := s.fetch(reqCtx)
 
 	s.mu.Lock()
-	s.history = applyHistory(s.history, next.Programs)
+	if sample {
+		s.history = applyHistory(s.history, next.Programs)
+	} else {
+		attachHistory(s.history, next.Programs)
+	}
 	changed := !reflect.DeepEqual(s.snapshot, next)
 	s.snapshot = next
 	s.mu.Unlock()

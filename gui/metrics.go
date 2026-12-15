@@ -220,3 +220,18 @@ func appendCapped[T any](values []T, value T) []T {
 	}
 	return values
 }
+
+// attachHistory copies the stored history onto programs without adding a sample.
+func attachHistory(history map[string]usageHistory, programs []Program) {
+	for i := range programs {
+		entry, ok := history[programs[i].Name]
+		process := programs[i].Process
+		if !ok || process == nil || !process.Sampled || entry.pid != process.PID {
+			programs[i].CPUHistory = []float64{}
+			programs[i].MemoryHistory = []uint64{}
+			continue
+		}
+		programs[i].CPUHistory = slices.Clone(entry.cpu)
+		programs[i].MemoryHistory = slices.Clone(entry.memory)
+	}
+}

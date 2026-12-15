@@ -47,7 +47,7 @@ gui-bindings: gui-wails3
 
 # CI and the release workflow run this same target.
 gui-build: gui-wails3
-	cd gui && PATH="$(GUI_TOOLS):$$PATH" "$(WAILS3)" package VERSION=$(GUI_VERSION)
+	cd gui && PATH="$(GUI_TOOLS):$$PATH" "$(WAILS3)" package VERSION="$(GUI_VERSION)"
 
 gui-install: gui-build
 	mkdir -p "$(HOME)/Applications"

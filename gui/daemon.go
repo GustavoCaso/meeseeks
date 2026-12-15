@@ -89,7 +89,7 @@ func (s *Service) Reload() error {
 
 // StopDaemon shuts the daemon down and waits until it is gone.
 func (s *Service) StopDaemon() error {
-	ctx, cancel := s.timeoutContext(daemonStopTimeout)
+	ctx, cancel := s.timeoutContext(s.stopTimeout)
 	defer cancel()
 	defer s.refresh(ctx)
 
@@ -98,7 +98,7 @@ func (s *Service) StopDaemon() error {
 
 // StartDaemon starts the daemon through its launch agent and waits until it answers.
 func (s *Service) StartDaemon() error {
-	ctx, cancel := s.timeoutContext(daemonStartTimeout)
+	ctx, cancel := s.timeoutContext(s.startTimeout)
 	defer cancel()
 	defer s.refresh(ctx)
 
@@ -109,7 +109,7 @@ func (s *Service) StartDaemon() error {
 func (s *Service) RestartDaemon() error {
 	// Stop and start each get their own time budget, so a slow stop cannot shorten the
 	// wait for the daemon to answer, and each timeout message names the right duration.
-	stopCtx, cancelStop := s.timeoutContext(daemonStopTimeout)
+	stopCtx, cancelStop := s.timeoutContext(s.stopTimeout)
 	defer cancelStop()
 	defer s.refresh(stopCtx)
 
@@ -117,7 +117,7 @@ func (s *Service) RestartDaemon() error {
 		return err
 	}
 
-	startCtx, cancelStart := s.timeoutContext(daemonStartTimeout)
+	startCtx, cancelStart := s.timeoutContext(s.startTimeout)
 	defer cancelStart()
 	return s.startDaemon(startCtx)
 }
@@ -134,7 +134,7 @@ func (s *Service) stopDaemon(ctx context.Context) error {
 		err = waitExit(ctx, pid)
 	}
 	if err != nil {
-		return fmt.Errorf("the daemon did not stop within %s: %w", daemonStopTimeout, err)
+		return fmt.Errorf("the daemon did not stop within %s: %w", s.stopTimeout, err)
 	}
 	return nil
 }
@@ -173,7 +173,7 @@ func (s *Service) waitOnline(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("the daemon did not answer within %s of starting; "+
-				"check meeseeks.error.log next to config.yaml", daemonStartTimeout)
+				"check meeseeks.error.log next to config.yaml", s.startTimeout)
 		case <-ticker.C:
 		}
 	}

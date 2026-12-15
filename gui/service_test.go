@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/GustavoCaso/meeseeks/internal/server"
 )
@@ -22,6 +23,7 @@ type fakeClient struct {
 	shutdownCalls int
 	waitErr       error
 	waitCalls     int
+	waitDelay     time.Duration
 }
 
 func (f *fakeClient) Statistics(context.Context, string) (*server.Response, error) {
@@ -61,8 +63,13 @@ func (f *fakeClient) Shutdown(context.Context) (*server.Response, error) {
 	return &server.Response{Success: true}, nil
 }
 
-func (f *fakeClient) WaitUntilStopped(context.Context) error {
+func (f *fakeClient) WaitUntilStopped(ctx context.Context) error {
 	f.waitCalls++
+	select {
+	case <-time.After(f.waitDelay):
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	return f.waitErr
 }
 
@@ -166,11 +173,19 @@ func TestRefreshAttachesUsageHistory(t *testing.T) {
 		}},
 	}}
 	service := NewService(client, "")
-	service.refresh(t.Context())
-	service.refresh(t.Context())
+	service.update(t.Context(), true)
+	service.update(t.Context(), true)
 	got := service.Snapshot().Programs[0]
 	if !reflect.DeepEqual(got.CPUHistory, []float64{12.5, 12.5}) ||
 		!reflect.DeepEqual(got.MemoryHistory, []uint64{2048, 2048}) {
 		t.Fatalf("history = %v %v", got.CPUHistory, got.MemoryHistory)
+	}
+
+	// A refresh after an action shows the history but does not add a sample.
+	service.refresh(t.Context())
+	got = service.Snapshot().Programs[0]
+	if !reflect.DeepEqual(got.CPUHistory, []float64{12.5, 12.5}) ||
+		!reflect.DeepEqual(got.MemoryHistory, []uint64{2048, 2048}) {
+		t.Fatalf("history after refresh = %v %v", got.CPUHistory, got.MemoryHistory)
 	}
 }

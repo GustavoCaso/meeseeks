@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/GustavoCaso/meeseeks/internal/config"
@@ -145,6 +146,11 @@ func (e *ConfigEditor) update(
 		result.Reloaded = false
 		result.Warning = "Saved, but the daemon was not reloaded: " + err.Error()
 	}
-	result.Document, err = e.load()
-	return result, err
+	// The file is written, so a failed re-read is a warning, not a failed save.
+	if result.Document, err = e.load(); err != nil {
+		result.Warning = strings.TrimSpace(
+			result.Warning + " Saved, but the file could not be re-read: " + err.Error(),
+		)
+	}
+	return result, nil
 }
