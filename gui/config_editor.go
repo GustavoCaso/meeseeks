@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 
 	"github.com/GustavoCaso/meeseeks/internal/config"
@@ -89,19 +88,24 @@ func (e *ConfigEditor) load() (ConfigDocument, error) {
 		return ConfigDocument{}, fmt.Errorf("failed to read %s: %w", e.path, err)
 	}
 
+	return e.document(data), nil
+}
+
+// document describes the existing config file whose contents are data.
+func (e *ConfigEditor) document(data []byte) ConfigDocument {
 	doc := ConfigDocument{
 		Path:     e.path,
 		Exists:   true,
 		Raw:      string(data),
 		Revision: revisionOf(data),
+		Programs: []config.ProgramConfig{},
 	}
-	doc.Programs = []config.ProgramConfig{}
 	if cfg, parseErr := config.Parse(data, filepath.Ext(e.path)); parseErr != nil {
 		doc.Error = parseErr.Error()
 	} else {
 		doc.Programs = cfg.Programs
 	}
-	return doc, nil
+	return doc
 }
 
 func (e *ConfigEditor) update(
@@ -129,7 +133,8 @@ func (e *ConfigEditor) update(
 	if err != nil {
 		return SaveResult{}, err
 	}
-	if _, err = config.Parse(updated, filepath.Ext(e.path)); err != nil {
+	cfg, err := config.Parse(updated, filepath.Ext(e.path))
+	if err != nil {
 		return SaveResult{}, err
 	}
 
@@ -137,16 +142,21 @@ func (e *ConfigEditor) update(
 		return SaveResult{}, fmt.Errorf("failed to write %s: %w", e.path, err)
 	}
 
-	result := SaveResult{Reloaded: true}
+	// The document is built from the bytes just written rather than re-read, so the
+	// editor keeps the saved contents and revision even if the file becomes unreadable.
+	result := SaveResult{
+		Document: ConfigDocument{
+			Path:     e.path,
+			Exists:   true,
+			Raw:      string(updated),
+			Revision: revisionOf(updated),
+			Programs: cfg.Programs,
+		},
+		Reloaded: true,
+	}
 	if err = e.reload(); err != nil {
 		result.Reloaded = false
 		result.Warning = "Saved, but the daemon was not reloaded: " + err.Error()
-	}
-	// The file is written, so a failed re-read is a warning, not a failed save.
-	if result.Document, err = e.load(); err != nil {
-		result.Warning = strings.TrimSpace(
-			result.Warning + " Saved, but the file could not be re-read: " + err.Error(),
-		)
 	}
 	return result, nil
 }

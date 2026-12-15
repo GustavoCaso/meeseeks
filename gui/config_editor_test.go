@@ -340,9 +340,9 @@ func TestConfigEditorKeepsFileModeAndSymlink(t *testing.T) {
 	}
 }
 
-func TestConfigEditorSaveSucceedsWhenReReadFails(t *testing.T) {
+func TestConfigEditorSaveReturnsSavedDocumentWhenFileBecomesUnreadable(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	// The reload makes the file unreadable, so the re-read after the write fails.
+	// The reload makes the file unreadable; the result must still describe the save.
 	editor := NewConfigEditor(path, func() error {
 		if err := os.Chmod(path, 0); err != nil {
 			t.Fatal(err)
@@ -353,9 +353,14 @@ func TestConfigEditorSaveSucceedsWhenReReadFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SaveProgram() error = %v, want nil because the file was written", err)
 	}
-	if result.Reloaded || !strings.Contains(result.Warning, "daemon offline") ||
-		!strings.Contains(result.Warning, "could not be re-read") {
+	if result.Reloaded || !strings.Contains(result.Warning, "daemon offline") {
 		t.Fatalf("result = %+v", result)
+	}
+	doc := result.Document
+	if !doc.Exists || doc.Path != path || doc.Raw == "" ||
+		doc.Revision != revisionOf([]byte(doc.Raw)) ||
+		len(doc.Programs) != 1 || doc.Programs[0].Name != "first" {
+		t.Fatalf("document = %+v", doc)
 	}
 }
 
