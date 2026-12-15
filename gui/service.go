@@ -165,7 +165,7 @@ func (s *Service) Start(name string) error {
 
 // Stop stops a program.
 func (s *Service) Stop(name string) error {
-	ctx, cancel := s.requestContext()
+	ctx, cancel := s.actionContext()
 	defer cancel()
 	defer s.refresh(ctx)
 
@@ -174,7 +174,7 @@ func (s *Service) Stop(name string) error {
 
 // Restart stops a program and runs it again.
 func (s *Service) Restart(name string) error {
-	ctx, cancel := s.requestContext()
+	ctx, cancel := s.actionContext()
 	defer cancel()
 	defer s.refresh(ctx)
 
@@ -255,6 +255,15 @@ func (s *Service) resumeLogs() {
 
 func (s *Service) requestContext() (context.Context, context.CancelFunc) {
 	return s.timeoutContext(requestTimeout)
+}
+
+// actionContext is for stop, restart and reload. They have no deadline, like the CLI's,
+// because a program's kill_grace can legitimately keep them running for longer than
+// requestTimeout. They end with the application.
+func (s *Service) actionContext() (context.Context, context.CancelFunc) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return context.WithCancel(s.baseCtx)
 }
 
 func (s *Service) timeoutContext(d time.Duration) (context.Context, context.CancelFunc) {

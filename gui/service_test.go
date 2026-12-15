@@ -11,6 +11,7 @@ import (
 
 type fakeClient struct {
 	stopResp    *server.Response
+	stopCtxs    []context.Context
 	runCalls    int
 	followCalls int
 	statsData   any
@@ -19,6 +20,7 @@ type fakeClient struct {
 	reloadResp    *server.Response
 	reloadErr     error
 	reloadTimeout string
+	reloadCtx     context.Context
 	shutdownErr   error
 	shutdownCalls int
 	waitErr       error
@@ -41,7 +43,8 @@ func (f *fakeClient) FollowLogs(context.Context, string, bool, chan []byte) erro
 	return nil
 }
 
-func (f *fakeClient) Stop(context.Context, string, string) (*server.Response, error) {
+func (f *fakeClient) Stop(ctx context.Context, _, _ string) (*server.Response, error) {
+	f.stopCtxs = append(f.stopCtxs, ctx)
 	return f.stopResp, nil
 }
 
@@ -50,7 +53,8 @@ func (f *fakeClient) RunProgram(context.Context, string, bool) (*server.Response
 	return &server.Response{Success: true}, nil
 }
 
-func (f *fakeClient) Reload(_ context.Context, timeout string) (*server.Response, error) {
+func (f *fakeClient) Reload(ctx context.Context, timeout string) (*server.Response, error) {
+	f.reloadCtx = ctx
 	f.reloadTimeout = timeout
 	return f.reloadResp, f.reloadErr
 }
@@ -187,5 +191,26 @@ func TestRefreshAttachesUsageHistory(t *testing.T) {
 	if !reflect.DeepEqual(got.CPUHistory, []float64{12.5, 12.5}) ||
 		!reflect.DeepEqual(got.MemoryHistory, []uint64{2048, 2048}) {
 		t.Fatalf("history after refresh = %v %v", got.CPUHistory, got.MemoryHistory)
+	}
+}
+
+func TestStopRestartAndReloadHaveNoDeadline(t *testing.T) {
+	ok := &server.Response{Success: true}
+	client := &fakeClient{stopResp: ok, reloadResp: ok}
+	service := NewService(client, "")
+
+	if err := service.Stop("web"); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Restart("web"); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	for _, ctx := range append(client.stopCtxs, client.reloadCtx) {
+		if _, has := ctx.Deadline(); has {
+			t.Fatal("action context has a deadline; kill_grace can outlast it")
+		}
 	}
 }

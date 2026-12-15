@@ -80,7 +80,7 @@ func launchctlMessage(out string, err error) string {
 
 // Reload asks the daemon to re-read its configuration.
 func (s *Service) Reload() error {
-	ctx, cancel := s.requestContext()
+	ctx, cancel := s.actionContext()
 	defer cancel()
 	defer s.refresh(ctx)
 
