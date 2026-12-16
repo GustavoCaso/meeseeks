@@ -1,0 +1,7 @@
+# The desktop app starts the daemon through the launch agent and stops it over the socket
+
+The app does not run the `meeseeks` binary itself. Apps opened from Finder or the Dock get launchd's minimal environment, not the shell's `PATH`, so the binary often cannot be found. Instead, Start runs `launchctl kickstart` on the agent that `start-at-login enable` installs, and falls back to `launchctl bootstrap` with its plist when the agent is not loaded. Status is simply whether the socket answers. Stop calls `/shutdown` over the socket (ADR-0014) and waits for the instance lock to be released. That works the same for a daemon launchd started and one started with `meeseeks start -d`, and launchd does not respawn a clean exit (ADR-0018). Restart first checks that the agent can start the daemon again, and refuses to stop it otherwise.
+
+**Considered Options**: running `meeseeks` through a login shell (`$SHELL -l -c` misses PATH set in `.zshrc`); searching known install paths, or a binary-path setting; an environment variable holding the binary path (Finder apps don't see it on macOS); parsing `launchctl print` for status and using `launchctl kill` to stop (Apple's output format is not a stable API, and launchd's exit timeout can cut a graceful shutdown short).
+
+**Consequences**: daemon controls work only on macOS and only with start-at-login enabled. Without the agent, Start shows an error pointing to `meeseeks start-at-login enable`.

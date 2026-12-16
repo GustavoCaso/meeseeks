@@ -1,0 +1,3 @@
+# The desktop app reads the config directory from the launch agent when the variable is unset
+
+ADR-0010 makes `MEESEEKS_CONFIG_DIR` the only way to choose the config directory, but an app opened from Finder does not inherit the shell's environment, so it would read and edit the default directory while the daemon used another. When the variable is unset, the app reads `MEESEEKS_CONFIG_DIR` from the launch agent's plist, which `start-at-login enable` wrote from the shell that ran it. Only if that is missing does it fall back to the default `~/.config/meeseeks`. If the variable is set, as when the app is launched from a terminal, it still wins.

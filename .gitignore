@@ -8,3 +8,5 @@ dist/
 
 # wails3 CLI installed by `make gui-wails3`
 /gui/.bin/
+
+!CLAUDE.md
