@@ -73,14 +73,14 @@ A request for the daemon itself to stop, ending every program first.
 _Avoid_: shutdown (ambiguous between run, program and daemon)
 
 **Finished**:
-A run that ended successfully on its own.
+A run whose leader exited 0 before its deadline passed or its context was cancelled. A run that exits 0 after meeseeks asked it to stop, such as on `stop`, `reload` or `exit`, also counts.
 
 **Error**:
-A run that failed on its own or could not start. A run that overran its deadline and then exited cleanly also counts.
+A run that failed on its own or could not start. Two kinds of terminated run also count: one that exits 0 after its deadline passed or its context was cancelled, and, on Unix, one that handles the stop request and exits with a failure status instead of dying from the signal.
 _Avoid_: failure (for the state; "failed" is fine for the statistic)
 
 **Cancelled**:
-A run that ended because meeseeks terminated it.
+A run that failed because meeseeks terminated it. On Unix its leader died from the signal. On Windows, which has no signals, any failed exit after meeseeks asked for the stop counts.
 _Avoid_: killed, stopped
 
 ## The daemon
@@ -97,7 +97,7 @@ The one directory that holds a daemon's config, socket, lock and logs. It identi
 _Avoid_: config path, config file
 
 **Reload**:
-Re-reading the config and applying only the differences: new programs start, changed ones restart, removed ones stop, and the rest keep running.
+Re-reading the config and applying only the differences: new programs start, changed ones restart, removed ones stop, and the rest are left as they are: running ones keep running, and finished or stopped ones are not rerun.
 
 **Desktop app**:
 The macOS window and menu-bar status for meeseeks. Like the CLI and TUI, it is a client of the daemon.

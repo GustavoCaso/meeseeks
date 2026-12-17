@@ -35,7 +35,7 @@ The project uses a Makefile for common development tasks:
 
 2. **Core Package** (`pkg/meeseeks/`) - Main process manager:
    - `Meeseek` interface - Main orchestrator for multiple programs
-   - `Program` interface - Wraps individual programs with scheduling
+   - Supervisions - run each `program.Program`'s initial delay, retries and schedule (ADR-0011)
    - Statistics tracking and program lifecycle management
    - Hot reloading with graceful shutdowns
 
@@ -54,7 +54,7 @@ The project uses a Makefile for common development tasks:
 5. **Internal Components**:
    - `internal/config/` - YAML/JSON configuration parsing
    - `internal/server/` - Unix socket daemon server/client
-   - `internal/login/` - Platform-specific auto-start (macOS implemented)
+   - `internal/login/` - Platform-specific start-at-login: launchd on macOS, systemd on Linux, Task Scheduler on Windows (ADR-0018)
    - `internal/logger/` - Internal logging infrastructure
    - `internal/format/` - Rendering of metrics shared by `status` and the TUI
    - `internal/tui/` - Terminal UI built with Bubble Tea
@@ -76,7 +76,7 @@ The project uses a Makefile for common development tasks:
 ## Configuration
 
 - Default config directory: `~/.config/meeseeks` (configurable via `MEESEEKS_CONFIG_DIR`)
-- Supports both YAML and JSON formats
+- The config file is always `<dir>/config.yaml` (ADR-0010). `internal/config` can parse JSON, but no command loads a JSON file
 - Programs can have intervals for scheduled execution
 - Programs can have initial delays before first execution (via `initial_delay` field)
 - Buffer size limits prevent memory issues with verbose programs
@@ -85,7 +85,7 @@ The project uses a Makefile for common development tasks:
 ## Platform-specific files
 
 - A real GOOS suffix (`_windows.go`, `_linux.go`, `_darwin_test.go`) constrains the file by name alone. Leave out `//go:build`.
-- `_unix` is not a GOOS, so `*_unix.go` and `*_unix_test.go` need `//go:build !windows`. Use `!windows`, not `unix`, so `process_group_other.go` still covers plan9 and wasm.
+- `_unix` is not a GOOS, so `*_unix.go` and `*_unix_test.go` need `//go:build !windows`, like every existing `_unix` file. `process_group_other.go` and `process_metrics_other.go` (`!windows && !linux && !darwin`) fill in for other Unix systems such as FreeBSD. `pkg/program` does not build on plan9 or wasm.
 - A file named only after an OS (`internal/login/darwin.go`) has no suffix, so it keeps its tag.
 
 ## Testing
@@ -101,7 +101,7 @@ CI runs the full suite on Linux and on `windows-latest`. On Windows, Git for Win
 
 A Windows run where bash prints `fatal error - add_item (...) failed, errno 1` and programs stay `running` comes from an msys runtime race (msys2/msys2-runtime#333), not from meeseeks. The Windows job keeps an idle msys `sleep` running during `go test` to avoid it. Keep that anchor when editing the workflow.
 
-Windows has no signals. A program that meeseeks stopped reports `cancelled` because the process group records the stop request (`stoppedByTermination`), not because of an exit signal. See `docs/adr/0008-how-a-run-ends-finished-error-or-cancelled.md`.
+Windows has no signals. A run that fails after meeseeks stopped it reports `cancelled` because the process group records the stop request (`stopRequested`, read by `stoppedByTermination`), not because of an exit signal. See `docs/adr/0008-how-a-run-ends-finished-error-or-cancelled.md`.
 
 A test that needs a feature only some platforms implement, such as resource sampling on Linux, macOS and Windows, skips on the others with `t.Skipf`.
 
