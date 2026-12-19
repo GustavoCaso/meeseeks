@@ -38,7 +38,7 @@ The set of a run's processes that meeseeks tracks, measures and stops together.
 _Avoid_: process tree, job
 
 **Process identity**:
-What tells one process apart from a later process that reuses its PID: the PID together with the process's start time.
+What tells one process apart from a later process that reuses its PID: the PID together with the process's start time and, on Linux, the ID of the boot it started in.
 
 **Orphan**:
 A process left running by a daemon that crashed, which the next daemon finds and stops.

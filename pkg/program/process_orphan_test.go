@@ -39,16 +39,12 @@ func startGroupLeader(t *testing.T, script string) (ProcessIdentity, <-chan stru
 		<-exited
 	})
 
-	startTime, err := processStartTime(cmd.Process.Pid)
+	id, err := identifyProcess(cmd.Process.Pid, time.Second, currentBootID)
 	if err != nil {
-		t.Fatalf("processStartTime() error = %v", err)
+		t.Fatalf("identifyProcess() error = %v", err)
 	}
 	_ = stdin.Close()
-	return ProcessIdentity{
-		PID:       cmd.Process.Pid,
-		StartTime: startTime,
-		KillGrace: time.Second,
-	}, exited
+	return id, exited
 }
 
 func waitForExit(t *testing.T, exited <-chan struct{}) {
@@ -157,12 +153,11 @@ func TestTerminateOrphan_GroupOfZombiesCountsAsStopped(t *testing.T) {
 		_ = cmd.Wait()
 	})
 
-	startTime, err := processStartTime(cmd.Process.Pid)
-	if err != nil {
-		t.Fatalf("processStartTime() error = %v", err)
-	}
 	const grace = 3 * time.Second
-	id := ProcessIdentity{PID: cmd.Process.Pid, StartTime: startTime, KillGrace: grace}
+	id, err := identifyProcess(cmd.Process.Pid, grace, currentBootID)
+	if err != nil {
+		t.Fatalf("identifyProcess() error = %v", err)
+	}
 
 	started := time.Now()
 	if err = TerminateOrphan(id); err != nil {
