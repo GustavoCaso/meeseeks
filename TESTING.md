@@ -28,6 +28,8 @@ environment variable so nothing touches the real system:
 | `*_Create_ServiceAlreadyExists` | A second `Create` fails when a definition already exists |
 | `*_Create_Renders*` | The generated service definition contains the right fields (restart policy, trigger, exec/config paths) |
 | `TestLinuxService_Enable_RequiresSystemd` | `Enable` returns a clear error when `systemctl` is not on `PATH` |
+| `TestLinuxService_Create_EscapesPaths` | Spaces, `%`, quotes and backslashes in paths are escaped for each directive |
+| `TestLinuxService_Create_PassesSystemdVerify` | `systemd-analyze --user verify` reports no problem with the unit. Skipped when `systemd-analyze` is not installed |
 | `TestWindowsService_Create_RendersTaskXML` | The task XML is UTF-16LE with a BOM (required by `schtasks /xml`) |
 
 `Enable`/`Disable` are intentionally **not** unit-tested against the live
@@ -53,9 +55,11 @@ docker run --rm -v "$PWD":/src -w /src golang:1.26 \
   go test ./internal/login/ -v
 ```
 
-You should see the three `TestLinuxService_*` tests pass. The container has no
-`systemd`, which is exactly why `TestLinuxService_Enable_RequiresSystemd`
-exercises the "systemd not available" path.
+You should see the `TestLinuxService_*` tests pass, except
+`TestLinuxService_Create_PassesSystemdVerify`, which is skipped because the
+container has no `systemd`. That is also why
+`TestLinuxService_Enable_RequiresSystemd` exercises the "systemd not available"
+path there.
 
 ### Manual end-to-end check on Linux
 
@@ -64,8 +68,17 @@ Requires a host with a running `systemd --user` session:
 ```bash
 make build
 ./meeseeks start-at-login enable
-systemctl --user status meeseeks.service   # should be active (running)
+ls ~/.config/systemd/user/default.target.wants/   # should list meeseeks.service
 ./meeseeks start-at-login status
+```
+
+`enable` also starts the daemon right away, so a running service does not prove
+that it starts at login. Log out of every session and back in (or reboot), then
+run:
+
+```bash
+systemctl --user is-active meeseeks.service   # should print active
+ls ~/.config/meeseeks/   # should list meeseeks.out.log and meeseeks.error.log
 ./meeseeks start-at-login disable
 systemctl --user status meeseeks.service   # should be gone
 ```

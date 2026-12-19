@@ -415,6 +415,10 @@ Notes:
   it is restarted automatically. A clean `meeseeks exit` keeps it stopped until
   your next login. Services enabled by an older version keep their previous
   restart policy until you run `start-at-login disable` and then `enable`.
+- **Linux services enabled by an older version do not start at login** and do
+  not write `meeseeks.out.log` or `meeseeks.error.log`. Upgrade meeseeks, then
+  run `meeseeks start-at-login disable` and `meeseeks start-at-login enable`
+  once to fix both.
 - **Linux requires systemd.** On a host without it (e.g. some minimal or
   container images), `enable`/`disable`/`status` return a clear
   `systemd is required` error rather than failing obscurely.

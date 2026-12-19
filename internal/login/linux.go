@@ -33,15 +33,30 @@ Description=meeseeks process manager
 
 [Service]
 Type=simple
-ExecStart="{{.ExecutablePath}}" start
+ExecStart={{quote .ExecutablePath}} start
 Restart=on-failure
-Environment="MEESEEKS_CONFIG_DIR={{.ConfigDir}}"
-StandardOutput=append:"{{.ConfigDir}}/meeseeks.out.log"
-StandardError=append:"{{.ConfigDir}}/meeseeks.error.log"
+Environment={{quote (print "MEESEEKS_CONFIG_DIR=" .ConfigDir)}}
+StandardOutput=append:{{escapePercent .ConfigDir}}/meeseeks.out.log
+StandardError=append:{{escapePercent .ConfigDir}}/meeseeks.error.log
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=default.target
 `
+
+// quoteUnitValue quotes a value for ExecStart= and Environment=, which split
+// their value into words. Inside the quotes, systemd still treats \ as an escape
+// character, " as the closing quote and % as the start of a specifier such as %h.
+func quoteUnitValue(value string) string {
+	escaped := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "%", "%%").Replace(value)
+	return `"` + escaped + `"`
+}
+
+// escapeUnitPercent escapes a path for StandardOutput= and StandardError=, which
+// take the rest of the line literally, quotes included, and only expand
+// specifiers.
+func escapeUnitPercent(value string) string {
+	return strings.ReplaceAll(value, "%", "%%")
+}
 
 // ensureSystemd returns a clear error if systemd is not available on the host.
 func ensureSystemd() error {
@@ -76,7 +91,10 @@ func (d *linuxService) Create(_ context.Context, config ServiceConfig) (Defintio
 		return "", fmt.Errorf("failed to create config directory: %w", err)
 	}
 
-	tmpl, err := template.New("unit").Parse(systemdUnitTemplate)
+	tmpl, err := template.New("unit").Funcs(template.FuncMap{
+		"quote":         quoteUnitValue,
+		"escapePercent": escapeUnitPercent,
+	}).Parse(systemdUnitTemplate)
 	if err != nil {
 		return "", fmt.Errorf("failed to parse unit template: %w", err)
 	}
