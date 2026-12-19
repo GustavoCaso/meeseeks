@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -57,71 +56,69 @@ func TestLinuxService_Enable_RequiresSystemd(t *testing.T) {
 }
 
 func TestLinuxService_Create_RendersUnit(t *testing.T) {
+	root := t.TempDir()
+
+	assertUnit(t, root, ServiceConfig{
+		ExecutablePath: "/usr/local/bin/meeseeks",
+		ConfigDir:      filepath.Join(root, "meeseeks"),
+	}, `[Unit]
+Description=meeseeks process manager
+
+[Service]
+Type=simple
+ExecStart="/usr/local/bin/meeseeks" start
+Restart=on-failure
+Environment="MEESEEKS_CONFIG_DIR=<root>/meeseeks"
+StandardOutput=append:<root>/meeseeks/meeseeks.out.log
+StandardError=append:<root>/meeseeks/meeseeks.error.log
+
+[Install]
+WantedBy=default.target
+`)
+}
+
+func TestLinuxService_Create_EscapesPaths(t *testing.T) {
+	root := t.TempDir()
+
+	assertUnit(t, root, ServiceConfig{
+		ExecutablePath: "/opt/my apps/100% %h/meeseeks",
+		ConfigDir:      filepath.Join(root, `my "cfg" 100% %h a\b`),
+	}, `[Unit]
+Description=meeseeks process manager
+
+[Service]
+Type=simple
+ExecStart="/opt/my apps/100%% %%h/meeseeks" start
+Restart=on-failure
+Environment="MEESEEKS_CONFIG_DIR=<root>/my \"cfg\" 100%% %%h a\\b"
+StandardOutput=append:<root>/my "cfg" 100%% %%h a\b/meeseeks.out.log
+StandardError=append:<root>/my "cfg" 100%% %%h a\b/meeseeks.error.log
+
+[Install]
+WantedBy=default.target
+`)
+}
+
+// assertUnit creates the service and compares the whole unit file with want, in
+// which <root> stands for the test's temporary directory.
+func assertUnit(t *testing.T, root string, config ServiceConfig, want string) {
+	t.Helper()
 	setupLoginTestDir(t)
-	testDir := setMeeseeksConfigDirForTest(t)
 
 	service := &linuxService{}
-
-	execPath := createTestExecutable(t, testDir)
-	createTestConfig(t, testDir)
-
-	config := ServiceConfig{
-		ExecutablePath: execPath,
-		ConfigDir:      testDir,
-	}
-
 	def, err := service.Create(t.Context(), config)
 	if err != nil {
 		t.Fatalf("Create() failed: %v", err)
 	}
 
-	data, err := os.ReadFile(string(def))
+	got, err := os.ReadFile(string(def))
 	if err != nil {
 		t.Fatalf("failed to read unit file: %v", err)
 	}
 
-	content := string(data)
-	for _, want := range []string{
-		"Restart=on-failure",
-		"WantedBy=default.target",
-		execPath,
-		"MEESEEKS_CONFIG_DIR=" + testDir,
-	} {
-		if !strings.Contains(content, want) {
-			t.Errorf("unit file missing %q\n---\n%s", want, content)
-		}
-	}
-}
-
-func TestLinuxService_Create_EscapesPaths(t *testing.T) {
-	setupLoginTestDir(t)
-	root := t.TempDir()
-
-	service := &linuxService{}
-
-	def, err := service.Create(t.Context(), ServiceConfig{
-		ExecutablePath: "/opt/my apps/100% %h/meeseeks",
-		ConfigDir:      filepath.Join(root, `my "cfg" 100% %h a\b`),
-	})
-	if err != nil {
-		t.Fatalf("Create() failed: %v", err)
-	}
-
-	data, err := os.ReadFile(string(def))
-	if err != nil {
-		t.Fatalf("failed to read unit file: %v", err)
-	}
-
-	lines := strings.Split(string(data), "\n")
-	for _, want := range []string{
-		`ExecStart="/opt/my apps/100%% %%h/meeseeks" start`,
-		`Environment="MEESEEKS_CONFIG_DIR=` + root + `/my \"cfg\" 100%% %%h a\\b"`,
-		`StandardOutput=append:` + root + `/my "cfg" 100%% %%h a\b/meeseeks.out.log`,
-		`StandardError=append:` + root + `/my "cfg" 100%% %%h a\b/meeseeks.error.log`,
-	} {
-		if !slices.Contains(lines, want) {
-			t.Errorf("unit file missing line %q\n---\n%s", want, data)
-		}
+	want = strings.ReplaceAll(want, "<root>", root)
+	if string(got) != want {
+		t.Errorf("unexpected unit file\n--- got\n%s\n--- want\n%s", got, want)
 	}
 }
 
