@@ -808,7 +808,7 @@ func (p *program) trackStarted(process *os.Process, grace time.Duration) {
 		return
 	}
 
-	startTime, err := processStartTime(process.Pid)
+	identity, err := identifyProcess(process.Pid, grace, currentBootID)
 	if err != nil {
 		if p.logger != nil {
 			p.logger.Warn(
@@ -820,7 +820,6 @@ func (p *program) trackStarted(process *os.Process, grace time.Duration) {
 		return
 	}
 
-	identity := ProcessIdentity{PID: process.Pid, StartTime: startTime, KillGrace: grace}
 	p.trackedProcess = &identity
 	p.tracker.ProcessStarted(identity)
 }

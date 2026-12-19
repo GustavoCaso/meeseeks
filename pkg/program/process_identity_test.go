@@ -2,6 +2,7 @@ package program
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"testing"
 	"time"
@@ -66,6 +67,20 @@ func TestProgram_ReportsProcessIdentityWhileRunning(t *testing.T) {
 	_, exited = tracker.snapshot()
 	if len(exited) != 1 || exited[0] != started[0] {
 		t.Fatalf("exited = %+v, want the started process %+v", exited, started[0])
+	}
+}
+
+// TestProcessIdentity_OmitsEmptyBootID keeps the registry format unchanged on
+// systems without boot IDs.
+func TestProcessIdentity_OmitsEmptyBootID(t *testing.T) {
+	t.Parallel()
+
+	data, err := json.Marshal(ProcessIdentity{PID: 42, StartTime: 7, KillGrace: time.Second})
+	if err != nil {
+		t.Fatalf("encode identity: %v", err)
+	}
+	if want := `{"pid":42,"start_time":7,"kill_grace":1000000000}`; string(data) != want {
+		t.Fatalf("encoded identity = %s, want %s", data, want)
 	}
 }
 
