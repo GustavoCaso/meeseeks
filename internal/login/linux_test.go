@@ -4,6 +4,8 @@ package login
 
 import (
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -54,38 +56,121 @@ func TestLinuxService_Enable_RequiresSystemd(t *testing.T) {
 }
 
 func TestLinuxService_Create_RendersUnit(t *testing.T) {
+	root := t.TempDir()
+
+	assertUnit(t, root, ServiceConfig{
+		ExecutablePath: "/usr/local/bin/meeseeks",
+		ConfigDir:      filepath.Join(root, "meeseeks"),
+	}, `[Unit]
+Description=meeseeks process manager
+
+[Service]
+Type=simple
+ExecStart="/usr/local/bin/meeseeks" start
+Restart=on-failure
+Environment="MEESEEKS_CONFIG_DIR=<root>/meeseeks"
+StandardOutput=append:<root>/meeseeks/meeseeks.out.log
+StandardError=append:<root>/meeseeks/meeseeks.error.log
+
+[Install]
+WantedBy=default.target
+`)
+}
+
+func TestLinuxService_Create_EscapesPaths(t *testing.T) {
+	root := t.TempDir()
+
+	assertUnit(t, root, ServiceConfig{
+		ExecutablePath: "/opt/my apps/100% %h/meeseeks",
+		ConfigDir:      filepath.Join(root, `my "cfg" 100% %h a\b`),
+	}, `[Unit]
+Description=meeseeks process manager
+
+[Service]
+Type=simple
+ExecStart="/opt/my apps/100%% %%h/meeseeks" start
+Restart=on-failure
+Environment="MEESEEKS_CONFIG_DIR=<root>/my \"cfg\" 100%% %%h a\\b"
+StandardOutput=append:<root>/my "cfg" 100%% %%h a\b/meeseeks.out.log
+StandardError=append:<root>/my "cfg" 100%% %%h a\b/meeseeks.error.log
+
+[Install]
+WantedBy=default.target
+`)
+}
+
+// assertUnit creates the service and compares the whole unit file with want, in
+// which <root> stands for the test's temporary directory.
+func assertUnit(t *testing.T, root string, config ServiceConfig, want string) {
+	t.Helper()
 	setupLoginTestDir(t)
-	testDir := setMeeseeksConfigDirForTest(t)
 
 	service := &linuxService{}
-
-	execPath := createTestExecutable(t, testDir)
-	createTestConfig(t, testDir)
-
-	config := ServiceConfig{
-		ExecutablePath: execPath,
-		ConfigDir:      testDir,
-	}
-
 	def, err := service.Create(t.Context(), config)
 	if err != nil {
 		t.Fatalf("Create() failed: %v", err)
 	}
 
-	data, err := os.ReadFile(string(def))
+	got, err := os.ReadFile(string(def))
 	if err != nil {
 		t.Fatalf("failed to read unit file: %v", err)
 	}
 
-	content := string(data)
-	for _, want := range []string{
-		"Restart=on-failure",
-		"WantedBy=multi-user.target",
-		execPath,
-		"MEESEEKS_CONFIG_DIR=" + testDir,
+	want = strings.ReplaceAll(want, "<root>", root)
+	if string(got) != want {
+		t.Errorf("unexpected unit file\n--- got\n%s\n--- want\n%s", got, want)
+	}
+}
+
+func TestLinuxService_Create_PassesSystemdVerify(t *testing.T) {
+	analyze, err := exec.LookPath("systemd-analyze")
+	if err != nil {
+		t.Skipf("systemd-analyze not found, cannot validate the generated unit: %v", err)
+	}
+
+	for name, dirName := range map[string]string{
+		"plain":   "meeseeks",
+		"space":   "my apps",
+		"percent": "100% %h",
 	} {
-		if !strings.Contains(content, want) {
-			t.Errorf("unit file missing %q\n---\n%s", want, content)
-		}
+		t.Run(name, func(t *testing.T) {
+			setupLoginTestDir(t)
+
+			dir := filepath.Join(t.TempDir(), dirName)
+			if mkdirErr := os.MkdirAll(dir, 0750); mkdirErr != nil {
+				t.Fatalf("failed to create %s: %v", dir, mkdirErr)
+			}
+
+			service := &linuxService{}
+			def, createErr := service.Create(t.Context(), ServiceConfig{
+				ExecutablePath: createTestExecutable(t, dir),
+				ConfigDir:      dir,
+			})
+			if createErr != nil {
+				t.Fatalf("Create() failed: %v", createErr)
+			}
+
+			// verify also loads the units ours depends on. Search only this
+			// directory, so problems in the host's own units cannot fail the test.
+			unitDir := t.TempDir()
+			target := []byte("[Unit]\nDescription=Stub\n")
+			targetPath := filepath.Join(unitDir, "basic.target")
+			if writeErr := os.WriteFile(targetPath, target, 0600); writeErr != nil {
+				t.Fatalf("failed to write %s: %v", targetPath, writeErr)
+			}
+
+			cmd := exec.CommandContext(t.Context(), analyze, "--user", "verify", string(def))
+			cmd.Env = append(os.Environ(),
+				"SYSTEMD_UNIT_PATH="+unitDir,
+				"XDG_RUNTIME_DIR="+t.TempDir(),
+			)
+
+			// Some problems, such as an invalid log path, are warnings that leave
+			// the exit code at 0, so any output is a failure.
+			output, verifyErr := cmd.CombinedOutput()
+			if verifyErr != nil || len(output) > 0 {
+				t.Errorf("systemd-analyze verify: error %v, output:\n%s", verifyErr, output)
+			}
+		})
 	}
 }
