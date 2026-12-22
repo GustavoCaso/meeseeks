@@ -83,6 +83,10 @@ _Avoid_: failure (for the state; "failed" is fine for the statistic)
 A run that failed because meeseeks terminated it. On Unix its leader died from the signal. On Windows, which has no signals, any failed exit after meeseeks asked for the stop counts.
 _Avoid_: killed, stopped
 
+**Interrupted**:
+A run that failed because a stop, reload or exit cut it short. It counts as neither a success nor a failure. This is separate from its final state, which is still error or cancelled, and a missed deadline is not an interruption.
+_Avoid_: cancelled (that is a final state)
+
 ## The daemon
 
 **Daemon**:
@@ -114,11 +118,19 @@ Resource usage of a running program's process group: CPU, memory, uptime and pro
 _Avoid_: statistics, stats
 
 **Statistics**:
-Counts of how a program's runs ended: successes, failures and retries.
+Counts of how a program's runs ended: successes, failures and retries. Every retry is a run of its own, and interrupted runs are left out of successes and failures.
 _Avoid_: metrics
 
 **Sample**:
 One reading of a process group's resource usage, taken at a fixed interval while a run is alive.
+
+**Run record**:
+What is kept about one completed run: which program it belonged to, when it started, how long it took, how it ended, whether it was interrupted, which retry it was and what it used. It holds neither the run's output nor its samples.
+_Avoid_: history entry, log, metrics (those describe a running program)
+
+**Storage**:
+Where run records are kept, chosen per daemon. Depending on the choice, records last until the daemon stops or survive it.
+_Avoid_: state, database, backend
 
 **Last exit**:
 The summary of a program's most recent completed run: how it ended, when, and what it used.

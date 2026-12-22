@@ -12,3 +12,14 @@ func Logger(logger logger.Logger) Option {
 		m.logger = logger
 	}
 }
+
+// WithStorage sets where run records are kept. The default keeps the last 1000
+// records of each program in memory. The caller closes the storage after
+// Shutdown has returned. If the storage is too slow, Shutdown gives up on it
+// after 5 seconds: the calls waiting are dropped, but the one in flight may
+// still return afterwards.
+func WithStorage(storage Storage) Option {
+	return func(m *meeseek) {
+		m.storage = storage
+	}
+}

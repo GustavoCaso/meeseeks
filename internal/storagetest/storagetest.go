@@ -1,0 +1,202 @@
+// Package storagetest checks that a storage behaves as meeseeks.Storage
+// documents, so every implementation is held to the same rules.
+package storagetest
+
+import (
+	"testing"
+	"time"
+
+	"github.com/GustavoCaso/meeseeks/pkg/meeseeks"
+	"github.com/GustavoCaso/meeseeks/pkg/program"
+)
+
+// Run checks the storages that open returns. Each call must return an empty one.
+//
+//nolint:funlen,gocognit // One list of independent checks
+func Run(t *testing.T, open func(*testing.T, meeseeks.Limits) meeseeks.Storage) {
+	t.Helper()
+
+	t.Run("returns every field of a record", func(t *testing.T) {
+		storage := open(t, meeseeks.Limits{})
+		want := Record("job", time.Now().Add(-time.Hour))
+		exitCode := -1
+		want.Retry = 2
+		want.State = program.StateCancelled
+		want.ExitCode = &exitCode
+		want.Interrupted = true
+		want.CPUTime = 3 * time.Second
+		want.PeakMemoryBytes = 4096
+		want.PeakProcesses = 5
+		want.PeakThreads = 6
+		Store(t, storage, want)
+
+		records := read(t, storage, "job", time.Time{})
+		if len(records) != 1 {
+			t.Fatalf("got %d records, want 1", len(records))
+		}
+		requireSame(t, records[0], want)
+
+		last := summary(t, storage).Last
+		if last == nil {
+			t.Fatal("Summary().Last = nil, want the record")
+		}
+		requireSame(t, *last, want)
+	})
+
+	t.Run("keeps a launch without a process apart from exit code 0", func(t *testing.T) {
+		storage := open(t, meeseeks.Limits{})
+		failed := Record("job", time.Now())
+		failed.State = program.StateError
+		failed.ExitCode = nil
+		Store(t, storage, failed)
+
+		if got := read(t, storage, "job", time.Time{})[0].ExitCode; got != nil {
+			t.Fatalf("ExitCode = %d, want nil", *got)
+		}
+	})
+
+	t.Run("returns a program's records by start time", func(t *testing.T) {
+		storage := open(t, meeseeks.Limits{})
+		base := time.Now().Add(-time.Hour)
+		// Out of order, as when a replaced run ends after its successor.
+		for _, minute := range []int{2, 0, 1} {
+			Store(t, storage, Record("job", base.Add(time.Duration(minute)*time.Minute)))
+		}
+		Store(t, storage, Record("other", base.Add(time.Minute)))
+
+		records := read(t, storage, "job", base.Add(time.Minute))
+		if len(records) != 2 ||
+			!records[0].StartedAt.Equal(base.Add(time.Minute)) ||
+			!records[1].StartedAt.Equal(base.Add(2*time.Minute)) {
+			t.Fatalf("records since minute 1 = %+v, want minutes 1 and 2", records)
+		}
+		if last := summary(t, storage).Last; !last.StartedAt.Equal(base.Add(2 * time.Minute)) {
+			t.Fatalf("last record started at %s, want minute 2", last.StartedAt)
+		}
+	})
+
+	t.Run("is empty for an unknown program", func(t *testing.T) {
+		storage := open(t, meeseeks.Limits{})
+		if records := read(t, storage, "job", time.Time{}); len(records) != 0 {
+			t.Fatalf("records = %+v, want none", records)
+		}
+		if got := summary(t, storage); got != (meeseeks.Summary{}) {
+			t.Fatalf("Summary() = %+v, want it empty", got)
+		}
+	})
+
+	t.Run("deletes the oldest records past the record limit", func(t *testing.T) {
+		storage := open(t, meeseeks.Limits{MaxRecordsPerProgram: 2})
+		base := time.Now().Add(-time.Hour)
+		for minute := range 3 {
+			Store(t, storage, Record("job", base.Add(time.Duration(minute)*time.Minute)))
+		}
+		Store(t, storage, Record("other", base))
+
+		records := read(t, storage, "job", time.Time{})
+		if len(records) != 2 || !records[0].StartedAt.Equal(base.Add(time.Minute)) {
+			t.Fatalf("records = %+v, want the two newest", records)
+		}
+		if got := len(read(t, storage, "other", time.Time{})); got != 1 {
+			t.Fatalf("other program has %d records, want 1", got)
+		}
+		if got := summary(t, storage).Totals.Successful; got != 3 {
+			t.Fatalf("Successful = %d after deleting a record, want 3", got)
+		}
+	})
+
+	t.Run("deletes the records of runs that ended before the age limit", func(t *testing.T) {
+		storage := open(t, meeseeks.Limits{MaxAge: time.Hour})
+		expired := Record("job", time.Now().Add(-3*time.Hour))
+		long := Record("server", time.Now().Add(-3*time.Hour))
+		long.Duration = 3 * time.Hour
+		Store(t, storage, expired, long)
+
+		if records := read(t, storage, "job", time.Time{}); len(records) != 0 {
+			t.Fatalf("records = %+v, want the expired one deleted", records)
+		}
+		if got := summary(t, storage).Totals.Successful; got != 1 {
+			t.Fatalf("Successful = %d after deleting the record, want 1", got)
+		}
+		if got := len(read(t, storage, "server", time.Time{})); got != 1 {
+			t.Fatalf("the long run that just ended has %d records, want 1", got)
+		}
+	})
+
+	t.Run("counts totals", func(t *testing.T) {
+		storage := open(t, meeseeks.Limits{})
+		failed, retried, interrupted := Record("job", time.Now()), Record("job", time.Now()),
+			Record("job", time.Now())
+		failed.State = program.StateError
+		retried.Retry = 1
+		interrupted.State = program.StateCancelled
+		interrupted.Interrupted = true
+		Store(t, storage, failed, retried, interrupted)
+
+		want := meeseeks.Totals{Successful: 1, Failed: 1, Retries: 1}
+		if got := summary(t, storage).Totals; got != want {
+			t.Fatalf("Totals = %+v, want %+v", got, want)
+		}
+	})
+}
+
+// Record returns the record of a successful run that took one second.
+func Record(programName string, startedAt time.Time) meeseeks.RunRecord {
+	exitCode := 0
+	return meeseeks.RunRecord{
+		ProgramName: programName,
+		StartedAt:   startedAt.Round(0),
+		Duration:    time.Second,
+		State:       program.StateFinished,
+		ExitCode:    &exitCode,
+	}
+}
+
+// Store records runs and fails the test on an error.
+func Store(t *testing.T, storage meeseeks.Storage, records ...meeseeks.RunRecord) {
+	t.Helper()
+	for _, record := range records {
+		if err := storage.Record(t.Context(), record); err != nil {
+			t.Fatalf("Record() error = %v", err)
+		}
+	}
+}
+
+func read(
+	t *testing.T,
+	storage meeseeks.Storage,
+	programName string,
+	since time.Time,
+) []meeseeks.RunRecord {
+	t.Helper()
+	records, err := storage.Records(t.Context(), programName, since)
+	if err != nil {
+		t.Fatalf("Records() error = %v", err)
+	}
+	return records
+}
+
+// summary returns the summary of the program named job.
+func summary(t *testing.T, storage meeseeks.Storage) meeseeks.Summary {
+	t.Helper()
+	got, err := storage.Summary(t.Context(), "job")
+	if err != nil {
+		t.Fatalf("Summary() error = %v", err)
+	}
+	return got
+}
+
+func requireSame(t *testing.T, got, want meeseeks.RunRecord) {
+	t.Helper()
+	if got.ExitCode == nil || want.ExitCode == nil || *got.ExitCode != *want.ExitCode {
+		t.Fatalf("ExitCode = %v, want %v", got.ExitCode, want.ExitCode)
+	}
+	if !got.StartedAt.Equal(want.StartedAt) {
+		t.Fatalf("StartedAt = %s, want %s", got.StartedAt, want.StartedAt)
+	}
+	got.ExitCode, want.ExitCode = nil, nil
+	got.StartedAt, want.StartedAt = time.Time{}, time.Time{}
+	if got != want {
+		t.Fatalf("record = %+v, want %+v", got, want)
+	}
+}

@@ -36,7 +36,8 @@ The project uses a Makefile for common development tasks:
 2. **Core Package** (`pkg/meeseeks/`) - Main process manager:
    - `Meeseek` interface - Main orchestrator for multiple programs
    - Supervisions - run each `program.Program`'s initial delay, retries and schedule (ADR-0011)
-   - Statistics tracking and program lifecycle management
+   - `Storage` interface and its in-memory default (`storage.go`) keep one run record per completed run (ADR-0030). `history.go` calls the storage from its own goroutine, so programs never wait for it
+   - Statistics come from the storage and follow the program's name
    - Hot reloading with graceful shutdowns
 
 3. **Program Package** (`pkg/program/`) - Individual process execution:
@@ -46,22 +47,28 @@ The project uses a Makefile for common development tasks:
    - Process states: not started, running, finished, error, cancelled
    - Graceful shutdown with SIGTERM/SIGKILL fallback
 
-4. **Logger Package** (`pkg/logger/`) - Public logging interface:
+4. **SQLite storage** (`pkg/storage/sqlite/`) - Public `Storage` that survives restarts:
+   - Only `cmd/meeseeks` may import it. `internal/server` gets it through `server.Database`, because the desktop app imports that package and must not link the driver
+   - Raise `layoutVersion` and add a migration with the first layout change (ADR-0023)
+
+5. **Logger Package** (`pkg/logger/`) - Public logging interface:
    - `Logger` interface - Defines the logging contract for Meeseeks
    - Provides structured logging with Debug, Info, Warn, Error, and Fatal levels
    - Used throughout the codebase for consistent logging behavior
 
-5. **Internal Components**:
+6. **Internal Components**:
    - `internal/config/` - YAML/JSON configuration parsing
    - `internal/server/` - Unix socket daemon server/client
    - `internal/login/` - Platform-specific start-at-login: launchd on macOS, systemd on Linux, Task Scheduler on Windows (ADR-0018)
    - `internal/logger/` - Internal logging infrastructure
    - `internal/format/` - Rendering of metrics shared by `status` and the TUI
    - `internal/tui/` - Terminal UI built with Bubble Tea
+   - `internal/storagetest/` - Rules every `Storage` implementation is tested against
 
-6. **Desktop app** (`gui/`) - Wails v3 macOS app with a plain JS frontend, and a separate Go module (ADR-0024 to ADR-0029):
+7. **Desktop app** (`gui/`) - Wails v3 macOS app with a plain JS frontend, and a separate Go module (ADR-0024 to ADR-0029):
    - A daemon client over the Unix socket only, like the CLI and TUI
    - The root `go test ./...` and lint skip it. Test it with `make gui-test` and build it with `make gui-build`
+   - After changing the root `go.mod`, run `go mod tidy` in `gui/` too, or its build fails
    - After changing a Go method that the frontend calls, run `make gui-bindings` and commit `gui/frontend/bindings/`. CI fails on stale bindings
 
 ### Key Architecture Patterns
@@ -77,6 +84,7 @@ The project uses a Makefile for common development tasks:
 
 - Default config directory: `~/.config/meeseeks` (configurable via `MEESEEKS_CONFIG_DIR`)
 - The config file is always `<dir>/config.yaml` (ADR-0010). `internal/config` can parse JSON, but no command loads a JSON file
+- The optional `storage` block chooses where run records are kept: `type` (`memory` or `sqlite`), `max_age` and `max_records_per_program`. The database is always `<dir>/meeseeks.db`. Changing the block takes a daemon restart
 - Programs can have intervals for scheduled execution
 - Programs can have initial delays before first execution (via `initial_delay` field)
 - Buffer size limits prevent memory issues with verbose programs
@@ -134,7 +142,7 @@ Rules learned from review. Apply them to any code that tracks processes or draws
 - For a bug that only shows on CI, push the failing test first, or turn the fix off, and see it fail before shipping the fix.
 - Keep unrelated fixes, such as flaky tests, in their own PRs.
 - Open a GitHub issue for each review finding left unfixed.
-- Add no compatibility code for older daemons or file formats (ADR-0023).
+- Add no compatibility code for older daemons or file formats (ADR-0023). The run record database is the exception: a layout change needs a migration.
 
 ## Key Files for Understanding
 
@@ -142,6 +150,7 @@ Rules learned from review. Apply them to any code that tracks processes or draws
 - `pkg/meeseeks/meeseek.go` - Main process manager implementation
 - `pkg/program/program.go` - Individual program execution engine
 - `pkg/logger/logger.go` - Public logging interface definition
+- `pkg/meeseeks/storage.go` - Run records and the public storage interface
 - `internal/config/config.go` - Configuration structure and validation
 - `internal/server/server.go` - Daemon mode Unix socket server
 - `internal/server/client.go` - Unix socket client for daemon communication

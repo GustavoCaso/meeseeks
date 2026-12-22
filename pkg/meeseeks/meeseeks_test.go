@@ -1297,7 +1297,7 @@ func TestMeeseekReload(t *testing.T) {
 			preservedProgramName:      "interval1",
 		},
 		{
-			name: "interval change resets statistics",
+			name: "interval change keeps statistics",
 			initialPrograms: []program.Program{
 				program.New("prog1", "echo", program.Args("test"), program.Interval(interval50ms)),
 			},
@@ -1307,7 +1307,8 @@ func TestMeeseekReload(t *testing.T) {
 			expectedPrograms: []string{
 				"name: prog1, command: echo, arguments: (test), interval: 100ms",
 			},
-			verifyStatisticsPreserved: false,
+			verifyStatisticsPreserved: true,
+			preservedProgramName:      "prog1",
 		},
 		{
 			name: "short timeout handling",
@@ -1672,7 +1673,7 @@ func TestMeeseekRetry(t *testing.T) {
 		expectedState   string
 	}{
 		{
-			name: "program succeeds on first attempt - no retries",
+			name: "program succeeds on first run - no retries",
 			program: program.New("success-first",
 				"echo",
 				program.Args("hello"),
@@ -1695,14 +1696,14 @@ func TestMeeseekRetry(t *testing.T) {
 			expectedState:   "finished",
 		},
 		{
-			name: "program fails all attempts including retries",
+			name: "program fails every run including retries",
 			program: program.New("fail-all",
 				"sh",
 				program.Args("-c", "exit 1"),
 				program.RetryCount(3),
 			),
 			expectedSuccess: 0,
-			expectedFailed:  1,
+			expectedFailed:  4,
 			expectedRetries: 3,
 			expectedState:   "error",
 		},
@@ -1725,7 +1726,7 @@ func TestMeeseekRetry(t *testing.T) {
 				program.RetryCount(2),
 			),
 			expectedSuccess: 0,
-			expectedFailed:  1,
+			expectedFailed:  3,
 			expectedRetries: 2,
 			expectedState:   "error",
 		},
@@ -1931,11 +1932,11 @@ func TestMeeseek_RetryEventualSuccess(t *testing.T) {
 	if stats.Successful != 1 {
 		t.Errorf("Successful = %d, want 1 (should succeed after retries)", stats.Successful)
 	}
-	if stats.Failed != 0 {
-		t.Errorf("Failed = %d, want 0", stats.Failed)
+	if stats.Failed != 1 {
+		t.Errorf("Failed = %d, want 1 (the run before the retry)", stats.Failed)
 	}
-	if stats.Retries < 1 {
-		t.Errorf("Retries = %d, want >= 1 (should have retried at least once)", stats.Retries)
+	if stats.Retries != 1 {
+		t.Errorf("Retries = %d, want 1", stats.Retries)
 	}
 	if stats.State != "finished" {
 		t.Errorf("State = %q, want %q", stats.State, "finished")

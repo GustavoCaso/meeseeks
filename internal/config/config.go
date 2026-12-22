@@ -15,7 +15,8 @@ import (
 )
 
 type Config struct {
-	Programs []ProgramConfig `yaml:"programs" json:"programs"`
+	Programs []ProgramConfig `yaml:"programs"          json:"programs"`
+	Storage  StorageConfig   `yaml:"storage,omitempty" json:"storage,omitzero"`
 }
 
 type ProgramConfig struct {
@@ -163,6 +164,10 @@ func Parse(data []byte, format string) (*Config, error) {
 func (c *Config) Validate() error {
 	if len(c.Programs) == 0 {
 		return errors.New("no programs defined in config")
+	}
+
+	if _, err := c.Storage.Settings(); err != nil {
+		return err
 	}
 
 	programNames := make(map[string]bool)

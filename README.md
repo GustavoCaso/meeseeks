@@ -22,6 +22,7 @@ A simple and lightweight process manager for Go applications. Meeseeks can be us
 - **Execution Deadlines**: Kill programs that exceed a configured duration
 - **Real-time Monitoring**: Process status, logs, statistics, and CPU and memory usage
 - **Output Redirection**: Capture or redirect stdout/stderr
+- **Run Records**: Keep statistics in memory or in a SQLite database that survives restarts
 - **Graceful Shutdown**: Context-based cancellation and signal handling
 - **Security-First**: Input validation, privilege minimization, and secure defaults
 
@@ -233,6 +234,25 @@ func main() {
 }
 ```
 
+#### Storing Run Records
+
+A Meeseek writes one run record for each completed run, including each retry and each launch that failed to start. By default it keeps the last 1000 records of each program in memory. To keep them across restarts, use the SQLite storage, which needs no cgo:
+
+```go
+storage, err := sqlite.Open(ctx, "meeseeks.db", meeseeks.Limits{
+    MaxAge:               90 * 24 * time.Hour, // 0 means no limit
+    MaxRecordsPerProgram: 10000,               // 0 means no limit
+})
+if err != nil {
+    return err
+}
+defer storage.Close() // After m.Shutdown has returned
+
+m := meeseeks.New(meeseeks.WithStorage(storage))
+```
+
+The package is `github.com/GustavoCaso/meeseeks/pkg/storage/sqlite`. Its driver is compiled in only if you import it. For another database, implement the `meeseeks.Storage` interface. A slow or failing storage loses run records, but never delays a program.
+
 #### Program Options
 
 When using Meeseeks as a Go package, you can configure programs with various options:
@@ -280,6 +300,7 @@ When `MEESEEKS_CONFIG_DIR` is set, all meeseeks files are placed in this directo
 - `meeseeks.sock` - Unix socket for daemon IPC  
 - `meeseeks.pid` - PID file for process tracking
 - `meeseeks.log` - Daemon internal log file
+- `meeseeks.db` - Run records, with `storage.type: sqlite`
 
 **Create a configuration file** (`${MEESEEKS_CONFIG_DIR}/config.yaml`):
 
@@ -317,6 +338,8 @@ meeseeks status -f json web-server # Status of a single program with json output
 - CPU and memory cover the program and the children in its process group (its Job Object on Windows). 100% CPU is one fully used core. Memory is resident memory, and pages shared between processes are counted once per process.
 - Usage is available on Linux, macOS and Windows.
 - The exit code is `-1` when a signal ended the process.
+
+`SUCCESS`, `FAILED` and `RETRIES` count every run of the program, including runs of earlier versions of its configuration. Each retry is a run of its own, so two failed runs followed by a successful one show 1 success, 2 failures and 2 retries. A run cut short by `stop`, `reload` or `exit` counts as neither a success nor a failure, but one that missed its deadline is a failure. With the [SQLite storage](#storage), the counts and the last exit survive a daemon restart.
 
 **Run particular program**
 
@@ -435,6 +458,10 @@ Meeseeks supports both YAML and JSON configuration files. Format is automaticall
 ### Configuration Schema
 
 ```yaml
+storage:                                # Optional: Where run records are kept
+  type: "sqlite"                        # Optional: "memory" (default) or "sqlite"
+  max_age: "2160h"                      # Optional: Delete records older than this ("0" for no limit)
+  max_records_per_program: 10000        # Optional: Keep at most this many records per program (0 for no limit)
 programs:
   - name: "unique-program-name"         # Required: Unique identifier
     command: "executable"               # Required: Command to run
@@ -485,6 +512,22 @@ printf 'Program: %s\nStatus: %s\nError: %s\n' \
   "$MEESEEKS_ERROR" \
   | mail -s "[meeseeks] ${MEESEEKS_PROGRAM} failed" ops@example.com
 ```
+
+### Storage
+
+The daemon keeps a run record of every completed run: when it started, how long it took, how it ended, which retry it was, and the CPU time and memory it used. It does not keep the run's output. The `storage` block chooses where:
+
+| `type` | Records last | Default `max_age` | Default `max_records_per_program` |
+| --- | --- | --- | --- |
+| `memory` (default) | until the daemon stops | no limit | 1000 |
+| `sqlite` | across restarts, in `${MEESEEKS_CONFIG_DIR}/meeseeks.db` | `2160h` (90 days) | no limit |
+
+- Whichever limit is reached first deletes the oldest records. `0` means no limit. `max_age` counts from the end of a run.
+- Deleting records never lowers a program's counts in `status`.
+- Records belong to the program's name, so they survive a change to its configuration. Records of a removed program are kept but not shown, and return if you add the program back.
+- Run records do not affect schedules: an interval program still runs once when the daemon starts.
+- Changing `storage` takes a daemon restart: `meeseeks exit`, then `meeseeks start -d`. `reload` only logs a warning.
+- If the database cannot be opened, for example because it is corrupted or was written by a newer meeseeks, the daemon logs an error, keeps running your programs, and keeps records in memory until it is restarted. To fix it, run `meeseeks exit`, move `meeseeks.db` aside, and start meeseeks again. If writing a record fails, that record is lost and a warning is logged.
 
 ### Buffer Size Limits
 
