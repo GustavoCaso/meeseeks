@@ -4,4 +4,4 @@
 
 **Considered Options**: a fixed 10s (too short for backups); a fixed 30s with no setting (a program that ignores SIGTERM would wait 30s before each retry); dropping `kill_grace` because `deadline` exists.
 
-**Consequences**: `kill_grace` is part of the program's identity for reload (ADR-0012), so changing it restarts the program and resets its statistics.
+**Consequences**: `kill_grace` is part of the program's identity for reload (ADR-0012), so changing it restarts the program. Its statistics follow its name and are kept (ADR-0030).

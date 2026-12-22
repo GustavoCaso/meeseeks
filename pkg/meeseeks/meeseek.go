@@ -18,6 +18,10 @@ import (
 
 const intervalCheckDuration = 1 * time.Second
 
+// defaultMemoryRecords is how many run records of each program are kept when no
+// storage is configured.
+const defaultMemoryRecords = 1000
+
 // Meeseek defines the interface for managing multiple programs with scheduling capabilities.
 // It provides methods for adding programs, controlling execution, monitoring statistics,
 // and managing the lifecycle of all managed programs.
@@ -32,6 +36,8 @@ type Meeseek interface {
 	// Only differences are applied. Removed and changed programs are stopped, and
 	// new and changed programs are started. A program with an unchanged definition
 	// is left exactly as it is: running, scheduled, stopped, or finished.
+	// Statistics belong to a program's name, so a changed program keeps them, and
+	// a removed one gets them back when it is added again.
 	//
 	// This method prioritizes data integrity over operational availability by holding an exclusive
 	// lock for the entire reload duration. This means ALL other operations (Statistics, Status,
@@ -51,7 +57,8 @@ type Meeseek interface {
 	// RunAsync executes a specific program asynchronously, regardless of its scheduling configuration.
 	// Returns an error if the program is not found or is already running.
 	RunAsync(programName string) error
-	// Wait blocks until all programs have finished execution or the context is cancelled.
+	// Wait blocks until all programs have finished execution and their runs are stored, or
+	// the context is cancelled.
 	// Returns an error if the context is cancelled before completion.
 	Wait(ctx context.Context) error
 	// SubscribeLogs return a channel to consume logs in real-time.
@@ -67,32 +74,39 @@ type Meeseek interface {
 	// Statistics returns execution statistics for all managed programs.
 	// The map is keyed by program name.
 	Statistics() map[string]Statistics
-	// Shutdown gracefully stops all managed programs with the specified timeout.
+	// Shutdown gracefully stops all managed programs with the specified timeout, and
+	// returns once their runs are stored, or after 5 seconds if the storage is too slow.
+	// Close a custom storage after that.
 	// Returns any errors encountered during the shutdown process.
 	Shutdown(timeout time.Duration) error
 }
 
-// Statistics tracks individual program execution statistics.
+// Statistics tracks individual program execution statistics. The counts and the
+// last run come from the storage, so they cover every version of the program and,
+// depending on the storage, runs from before this process started.
 type Statistics struct {
 	ProgramName string `json:"program_name"`
 	State       string `json:"state"`
-	Successful  int    `json:"successful_runs"`
-	Failed      int    `json:"failed_runs"`
-	Retries     int    `json:"retries"`
-	Stdout      string `json:"stdout"`
-	Stderr      string `json:"stderr"`
-	Interval    string `json:"interval,omitempty"`
-	LastRunAt   string `json:"last_run_at"`
-	NextRunAt   string `json:"next_run,omitempty"`
+	// Every retry is a run of its own. Successful and Failed leave out runs that a
+	// stop, reload or exit cut short.
+	Successful int    `json:"successful_runs"`
+	Failed     int    `json:"failed_runs"`
+	Retries    int    `json:"retries"`
+	Stdout     string `json:"stdout"`
+	Stderr     string `json:"stderr"`
+	Interval   string `json:"interval,omitempty"`
+	// LastRunAt is when the last run ended, or the zero time if the program never ran.
+	LastRunAt string `json:"last_run_at"`
+	// NextRunAt is empty until an interval program has run since it was added.
+	NextRunAt string `json:"next_run,omitempty"`
 
 	Metrics program.Metrics `json:"metrics"`
 }
 
+// executionTrack holds what schedules need to know about a program. It never
+// comes from the storage, which only records runs.
 type executionTrack struct {
-	successful int
-	failed     int
-	retries    int
-	lastRunAt  time.Time
+	lastRunAt time.Time
 }
 
 // supervision is one launch of a program, covering its retries and schedule.
@@ -105,8 +119,8 @@ type supervision struct {
 	ctx    context.Context //nolint:containedctx // Scoped to a single launch
 	cancel context.CancelFunc
 
-	// replaced means a reload removed or changed this program, so this launch's
-	// results must not count toward a newer version. Guarded by meeseek.mu.
+	// replaced means a reload removed or changed this program, so this launch must
+	// not affect the schedule of a newer version. Guarded by meeseek.mu.
 	replaced bool
 }
 
@@ -135,6 +149,8 @@ type meeseek struct {
 	wg           *sync.WaitGroup
 	mu           sync.RWMutex
 	logger       logger.Logger
+	storage      Storage
+	history      *history
 
 	schedulerTick time.Duration // How often schedules check whether a run is due
 }
@@ -155,6 +171,11 @@ func New(opts ...Option) Meeseek {
 		opt(m)
 	}
 
+	if m.storage == nil {
+		m.storage = NewMemoryStorage(Limits{MaxRecordsPerProgram: defaultMemoryRecords})
+	}
+	m.history = newHistory(m.storage, m.logger)
+
 	return m
 }
 
@@ -169,6 +190,7 @@ func (m *meeseek) AddProgram(prog program.Program) error {
 
 	m.programs[name] = prog
 	m.executions[name] = &executionTrack{}
+	m.history.track(name)
 	return nil
 }
 
@@ -239,6 +261,7 @@ func (m *meeseek) Reload(ctx context.Context, programs []program.Program, deadli
 		}
 		next[name] = prog
 		m.executions[name] = &executionTrack{}
+		m.history.track(name)
 		added = append(added, prog)
 	}
 	m.programs = next
@@ -334,6 +357,8 @@ func (m *meeseek) Wait(ctx context.Context) error {
 	case <-ctx.Done():
 		return errors.New("context cancelled while waiting for programs to finalize")
 	case <-done:
+		// The caller may exit next, so the storage must have every record.
+		_ = m.history.flush(ctx)
 		return nil
 	}
 }
@@ -356,31 +381,34 @@ func (m *meeseek) SubscribeLogs(
 
 func (m *meeseek) Statistic(programName string) (Statistics, error) {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	program, ok := m.programs[programName]
+	prog, ok := m.programs[programName]
 	if !ok {
+		m.mu.RUnlock()
 		return Statistics{}, fmt.Errorf("program %s not present", programName)
 	}
 	execRun, ok := m.executions[programName]
 	if !ok {
+		m.mu.RUnlock()
 		return Statistics{}, fmt.Errorf("execution information for %s not present", programName)
 	}
+	lastRunAt := execRun.lastRunAt
+	m.mu.RUnlock()
 
-	return m.collectProgramStatistics(program, execRun), nil
+	return m.collectProgramStatistics(prog, lastRunAt), nil
 }
 
 func (m *meeseek) Statistics() map[string]Statistics {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
+	programs := maps.Clone(m.programs)
+	lastRuns := make(map[string]time.Time, len(m.executions))
+	for name, execRun := range m.executions {
+		lastRuns[name] = execRun.lastRunAt
+	}
+	m.mu.RUnlock()
 
-	statistics := map[string]Statistics{}
-	keys := slices.Sorted(maps.Keys(m.programs))
-
-	for _, key := range keys {
-		program := m.programs[key]
-		execRecord := m.executions[key]
-		statistics[key] = m.collectProgramStatistics(program, execRecord)
+	statistics := make(map[string]Statistics, len(programs))
+	for name, prog := range programs {
+		statistics[name] = m.collectProgramStatistics(prog, lastRuns[name])
 	}
 
 	return statistics
@@ -400,6 +428,8 @@ func (m *meeseek) Shutdown(timeout time.Duration) error {
 	// such run is cancelled above and escalates to SIGKILL, so waiting here
 	// ends, and the caller knows nothing it launched is still running.
 	m.wg.Wait()
+	// Runs are recorded before they leave the wait group.
+	m.history.stop()
 
 	return err
 }
@@ -518,77 +548,47 @@ func (m *meeseek) runOneTimeProgram(launch *supervision, prog program.Program) {
 		return
 	}
 
-	success := m.run(launch.ctx, prog)
-	retryAttempts := 0
-	if !success {
-		success, retryAttempts = m.retry(launch, prog)
+	for retry := 0; ; retry++ {
+		finished := m.run(launch, prog, retry)
+		// The retry delay ends early if the launch is stopped in the meantime.
+		if finished || retry >= prog.RetryCount() || !launch.wait(prog.RetryDelay()) {
+			break
+		}
 	}
 
-	m.trackProgramCompletion(launch, prog.Name(), success, retryAttempts)
+	m.trackProgramCompletion(launch, prog.Name())
 }
 
-func (m *meeseek) run(ctx context.Context, prog program.Program) bool {
+// run executes a program once, records the run and reports whether it finished
+// successfully. retry is 0 for a run that is not a retry.
+func (m *meeseek) run(launch *supervision, prog program.Program, retry int) bool {
+	name := prog.Name()
 	if m.logger != nil {
-		m.logger.Info(
-			"executing program",
-			"program",
-			prog.Name(),
-		)
+		m.logger.Info("executing program", "program", name, "retry", retry)
 	}
 
-	done, err := prog.Start(ctx)
-	if err != nil {
+	result, err := prog.Run(launch.ctx)
+	if errors.Is(err, program.ErrAlreadyRunning) {
+		// Another launch got there first, and it records that run.
+		if m.logger != nil {
+			m.logger.Warn("skipping already running program", "program", name)
+		}
+		return false
+	}
+	if err != nil && errors.Is(err, launch.ctx.Err()) {
+		// The launch was stopped before a process started, so nothing ran.
 		return false
 	}
 
-	<-done
+	m.history.record(newRunRecord(name, retry, result))
 
 	if m.logger != nil {
 		m.logger.Info(
-			"program executed",
-			"program",
-			prog.Name(),
-			"state",
-			program.StateToString[prog.State()],
+			"program executed", "program", name, "state", program.StateToString[result.State],
 		)
 	}
 
-	return prog.State() == program.StateFinished
-}
-
-func (m *meeseek) retry(launch *supervision, prog program.Program) (bool, int) {
-	retryDelay := prog.RetryDelay()
-
-	retryAttempts := 0
-	for retryAttempts < prog.RetryCount() {
-		// Wait for the retry delay (if any) before each attempt, bailing out
-		// if the launch is stopped in the meantime.
-		if !launch.wait(retryDelay) {
-			return false, retryAttempts
-		}
-
-		if m.logger != nil {
-			m.logger.Info(
-				"retrying program",
-				"program",
-				prog.Name(),
-				"attempt",
-				retryAttempts,
-			)
-		}
-
-		done, err := prog.Start(launch.ctx)
-		if err == nil {
-			<-done
-		}
-		retryAttempts++
-
-		if err == nil && prog.State() == program.StateFinished {
-			return true, retryAttempts
-		}
-	}
-
-	return false, retryAttempts
+	return result.State == program.StateFinished
 }
 
 func (m *meeseek) runScheduledProgram(launch *supervision, prog program.Program) {
@@ -657,43 +657,49 @@ func (m *meeseek) executeScheduledProgram(launch *supervision, prog program.Prog
 	m.runOneTimeProgram(launch, prog)
 }
 
+// collectProgramStatistics must run without m.mu, because it can wait for the
+// storage. lastRunAt is when this process last completed a run of the program.
 func (m *meeseek) collectProgramStatistics(
 	prog program.Program,
-	execRecord *executionTrack,
+	lastRunAt time.Time,
 ) Statistics {
 	programName := prog.Name()
-	progState := prog.State()
+	summary := m.history.summary(programName)
 
 	stats := Statistics{
 		ProgramName: programName,
-		State:       program.StateToString[progState],
-		Successful:  execRecord.successful,
-		Failed:      execRecord.failed,
-		Retries:     execRecord.retries,
-		LastRunAt:   execRecord.lastRunAt.Format(time.DateTime),
+		State:       program.StateToString[prog.State()],
+		Successful:  summary.Totals.Successful,
+		Failed:      summary.Totals.Failed,
+		Retries:     summary.Totals.Retries,
 	}
 
 	interval := prog.Interval()
-
 	if interval > 0 {
 		stats.Interval = interval.String()
-		stats.NextRunAt = execRecord.lastRunAt.Add(interval).Format(time.DateTime)
+		// Before its first run here, a program's schedule is not known.
+		if !lastRunAt.IsZero() {
+			stats.NextRunAt = lastRunAt.Add(interval).Format(time.DateTime)
+		}
 	}
+
+	if lastRunAt.IsZero() && summary.Last != nil {
+		lastRunAt = summary.Last.EndedAt()
+	}
+	stats.LastRunAt = lastRunAt.Format(time.DateTime)
 
 	stats.Stderr = prog.Stderr()
 	stats.Stdout = prog.Stdout()
 	stats.Metrics = prog.Metrics()
+	if stats.Metrics.LastExit == nil {
+		stats.Metrics.LastExit = lastExit(summary.Last)
+	}
 
 	return stats
 }
 
-// trackProgramCompletion updates execution statistics when a program completes.
-func (m *meeseek) trackProgramCompletion(
-	launch *supervision,
-	programName string,
-	success bool,
-	retryAttempts int,
-) {
+// trackProgramCompletion notes when a launch last completed a run.
+func (m *meeseek) trackProgramCompletion(launch *supervision, programName string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -701,18 +707,9 @@ func (m *meeseek) trackProgramCompletion(
 		return
 	}
 
-	execRecord := m.executions[programName]
-	if execRecord == nil {
-		return
+	if execRecord := m.executions[programName]; execRecord != nil {
+		execRecord.lastRunAt = time.Now()
 	}
-
-	if success {
-		execRecord.successful++
-	} else {
-		execRecord.failed++
-	}
-	execRecord.retries += retryAttempts
-	execRecord.lastRunAt = time.Now()
 }
 
 func equal(p1, p2 program.Program) bool {
