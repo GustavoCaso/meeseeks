@@ -165,8 +165,8 @@ func successfulRun(programName string, startedAt time.Time) meeseeks.RunRecord {
 func store(t *testing.T, storage meeseeks.Storage, records ...meeseeks.RunRecord) {
 	t.Helper()
 	for _, record := range records {
-		if err := storage.Record(t.Context(), record); err != nil {
-			t.Fatalf("Record() error = %v", err)
+		if err := storage.Store(t.Context(), record); err != nil {
+			t.Fatalf("Store() error = %v", err)
 		}
 	}
 }
@@ -178,9 +178,9 @@ func read(
 	since time.Time,
 ) []meeseeks.RunRecord {
 	t.Helper()
-	records, err := storage.Records(t.Context(), programName, since)
+	records, err := storage.RecordsSince(t.Context(), programName, since)
 	if err != nil {
-		t.Fatalf("Records() error = %v", err)
+		t.Fatalf("RecordsSince() error = %v", err)
 	}
 	return records
 }

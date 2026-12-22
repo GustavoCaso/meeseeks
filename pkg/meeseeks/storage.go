@@ -77,17 +77,17 @@ type Summary struct {
 // configuration was when the run started.
 //
 // A Meeseek reads a program's Summary when the program is added, and calls
-// Record from the goroutine of the run that ended, so calls for different
+// Store from the goroutine of the run that ended, so calls for different
 // programs can run at the same time. Each call gets a context with a deadline.
 // Whoever opened a storage closes it, after Meeseek.Shutdown has returned: by
 // then every call has returned.
 type Storage interface {
-	// Record stores a completed run and counts it in its program's totals, which
+	// Store keeps a completed run and counts it in its program's totals, which
 	// must not drop when old records are deleted. Totals.Add has the rules.
-	Record(ctx context.Context, record RunRecord) error
-	// Records returns the records of a program's runs that started at or after
+	Store(ctx context.Context, record RunRecord) error
+	// RecordsSince returns the records of a program's runs that started at or after
 	// since, ordered by start time. A zero since returns every record.
-	Records(ctx context.Context, programName string, since time.Time) ([]RunRecord, error)
+	RecordsSince(ctx context.Context, programName string, since time.Time) ([]RunRecord, error)
 	// Summary returns a program's totals and last record. Both are empty for a
 	// program that never ran.
 	Summary(ctx context.Context, programName string) (Summary, error)
@@ -121,8 +121,8 @@ func NewMemoryStorage(limits Limits) *MemoryStorage {
 	}
 }
 
-// Record implements Storage.
-func (s *MemoryStorage) Record(_ context.Context, record RunRecord) error {
+// Store implements Storage.
+func (s *MemoryStorage) Store(_ context.Context, record RunRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -160,8 +160,8 @@ func (s *MemoryStorage) deleteExpiredLocked(now time.Time) {
 	}
 }
 
-// Records implements Storage.
-func (s *MemoryStorage) Records(
+// RecordsSince implements Storage.
+func (s *MemoryStorage) RecordsSince(
 	_ context.Context,
 	programName string,
 	since time.Time,
