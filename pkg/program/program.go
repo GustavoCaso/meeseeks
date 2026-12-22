@@ -38,6 +38,11 @@ type Program interface {
 	// Start begins program execution and returns a channel that closes when execution completes.
 	// Returns an error if the program cannot be started.
 	Start(ctx context.Context) (<-chan struct{}, error)
+	// Run executes the program, waits for it to finish and reports how this run ended.
+	// State and Metrics describe the latest run, which may already be another one.
+	// Returns ErrAlreadyRunning if the program is running, or another error if it could
+	// not be started, in which case the result describes the failed launch.
+	Run(ctx context.Context) (RunResult, error)
 	// Interval return the interval information if configured using the Interval Option
 	Interval() time.Duration
 	// InitialDelay return the initial delay information if configured using the InitialDelay Option
@@ -70,6 +75,54 @@ type Program interface {
 	// Shutdown gracefully terminates the program with SIGTERM, falling back to SIGKILL after timeout.
 	// Returns an error if the shutdown process fails.
 	Shutdown(timeout time.Duration) error
+}
+
+// ErrAlreadyRunning means a program was started while it was running.
+var ErrAlreadyRunning = errors.New("program already running")
+
+// errDeadlineMissed is the cause of a run's context ending because of the
+// program's own deadline. Any other cause is a request to stop.
+var errDeadlineMissed = errors.New("deadline missed")
+
+// RunResult describes how one run ended.
+type RunResult struct {
+	// State is the final state: finished, error or cancelled.
+	State ProcessState
+	// StartedAt is when the run started.
+	StartedAt time.Time
+	// Duration is how long the run took, until its leader exited.
+	Duration time.Duration
+	// Exit describes the completed process. It is nil if no process started or
+	// its exit status is unknown.
+	Exit *ExitMetrics
+	// Interrupted means the run failed because it was asked to stop: by Shutdown,
+	// or by its context ending. A missed deadline is not an interruption.
+	Interrupted bool
+}
+
+// programRun is one run in progress. result is set before done closes.
+type programRun struct {
+	done   chan struct{}
+	result RunResult
+}
+
+// setResult describes a run whose process completed. exit is nil if the exit
+// status is unknown, and the run then lasted until reapedAt.
+func (r *programRun) setResult(
+	state ProcessState,
+	interrupted bool,
+	exit *ExitMetrics,
+	reapedAt time.Time,
+) {
+	r.result.State = state
+	r.result.Interrupted = interrupted
+	r.result.Exit = exit
+	if exit == nil {
+		r.result.Duration = reapedAt.Sub(r.result.StartedAt)
+		return
+	}
+	r.result.StartedAt = exit.StartedAt
+	r.result.Duration = exit.Duration
 }
 
 // ProcessState represents the current execution state of a program.
@@ -380,12 +433,29 @@ func (p *program) Name() string {
 }
 
 func (p *program) Start(ctx context.Context) (<-chan struct{}, error) {
+	run, err := p.start(ctx)
+	return run.done, err
+}
+
+func (p *program) Run(ctx context.Context) (RunResult, error) {
+	run, err := p.start(ctx)
+	<-run.done
+	return run.result, err
+}
+
+// start launches a run. The returned run is never nil, and has already ended if
+// the error is not nil.
+func (p *program) start(ctx context.Context) (*programRun, error) {
+	run := &programRun{
+		done:   make(chan struct{}),
+		result: RunResult{State: StateError, StartedAt: time.Now().Round(0)},
+	}
+
 	p.dataLock.Lock()
 	if p.state == StateRunning {
 		p.dataLock.Unlock()
-		done := make(chan struct{})
-		close(done)
-		return done, errors.New("program already running")
+		close(run.done)
+		return run, ErrAlreadyRunning
 	}
 
 	p.state = StateRunning
@@ -406,10 +476,9 @@ func (p *program) Start(ctx context.Context) (<-chan struct{}, error) {
 		p.dataLock.Lock()
 		p.state = StateError
 		p.dataLock.Unlock()
-		done := make(chan struct{})
 		p.triggerFailureIfNeeded(StateError, err)
-		close(done)
-		return done, err
+		close(run.done)
+		return run, err
 	}
 
 	group := p.configureTermination(runCtx, cmd)
@@ -419,12 +488,11 @@ func (p *program) Start(ctx context.Context) (<-chan struct{}, error) {
 	p.group = group
 	p.cmdLock.Unlock()
 
-	done := make(chan struct{})
 	p.dataLock.Lock()
-	p.done = done
+	p.done = run.done
 	p.dataLock.Unlock()
 
-	return done, p.run(done)
+	return run, p.run(run)
 }
 
 func (p *program) Interval() time.Duration {
@@ -693,7 +761,7 @@ func (p *program) setupCmd(ctx context.Context) (*exec.Cmd, context.Context, err
 	var cancel context.CancelFunc
 
 	if p.deadline > 0 {
-		ctx, cancel = context.WithTimeout(ctx, p.deadline)
+		ctx, cancel = context.WithTimeoutCause(ctx, p.deadline, errDeadlineMissed)
 
 		p.finalizers = append(p.finalizers, func() error {
 			cancel()
@@ -835,7 +903,7 @@ func (p *program) trackExited() {
 	}
 }
 
-func (p *program) run(done chan struct{}) error {
+func (p *program) run(current *programRun) error {
 	p.cmdLock.Lock()
 	err := p.group.start(func(attachErr error) {
 		if p.logger != nil {
@@ -864,20 +932,20 @@ func (p *program) run(done chan struct{}) error {
 		p.state = StateError
 		p.dataLock.Unlock()
 		p.triggerFailureIfNeeded(StateError, err)
-		close(done)
+		close(current.done)
 		return err
 	}
 
 	if p.async {
-		go p.monitorProcess(done)
+		go p.monitorProcess(current)
 		return nil
 	}
 
-	p.monitorProcess(done)
+	p.monitorProcess(current)
 	return nil
 }
 
-func (p *program) monitorProcess(done chan struct{}) {
+func (p *program) monitorProcess(current *programRun) {
 	// WaitGroup ensures readOutput goroutines finish reading all data.
 	// This prevents race conditions where callers might see incomplete output.
 	var wg sync.WaitGroup
@@ -907,7 +975,10 @@ func (p *program) monitorProcess(done chan struct{}) {
 	}
 	err := cmd.Wait()
 	group.markReaped()
-	p.metrics.exited(cmd.ProcessState, time.Now())
+	reapedAt := time.Now()
+	p.metrics.exited(cmd.ProcessState, reapedAt)
+	// Read before the final state is published, after which another run may start.
+	exit := p.metrics.metrics(reapedAt).LastExit
 	p.trackExited()
 
 	// A background process holding a pipe does not change the program's result.
@@ -952,32 +1023,37 @@ func (p *program) monitorProcess(done chan struct{}) {
 
 	p.runFinalizers()
 
-	p.dataLock.Lock()
-	var callbackErr error
-	var callbackState ProcessState
-	if err != nil {
-		p.state = StateError
-		callbackState = StateError
-		if group.stopped(err) {
-			p.state = StateCancelled
-			callbackState = StateCancelled
-		}
-		p.writeOutput(err.Error(), true)
-		callbackErr = err
-	} else {
-		p.state = StateFinished
-		callbackState = StateFinished
-		p.consecutiveFailures = 0
-	}
-	p.dataLock.Unlock()
+	state := p.publishFinalState(group, err)
+	current.setResult(state, err != nil && group.interrupted(), exit, reapedAt)
 
-	if callbackErr != nil {
-		p.triggerFailureIfNeeded(callbackState, callbackErr)
+	if err != nil {
+		p.triggerFailureIfNeeded(state, err)
 	} else {
 		p.triggerSuccess()
 	}
 
-	close(done)
+	close(current.done)
+}
+
+// publishFinalState ends the running state and returns the state the run ended
+// in. Another run may start as soon as this returns.
+func (p *program) publishFinalState(group *processGroup, err error) ProcessState {
+	p.dataLock.Lock()
+	defer p.dataLock.Unlock()
+
+	if err == nil {
+		p.state = StateFinished
+		p.consecutiveFailures = 0
+		return StateFinished
+	}
+
+	state := StateError
+	if group.stopped(err) {
+		state = StateCancelled
+	}
+	p.state = state
+	p.writeOutput(err.Error(), true)
+	return state
 }
 
 // readOutput must keep reading until EOF. If it stopped early, nothing would
