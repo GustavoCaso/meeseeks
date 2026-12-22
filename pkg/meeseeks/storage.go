@@ -76,11 +76,11 @@ type Summary struct {
 // Storage keeps run records. Records belong to a program's name, whatever its
 // configuration was when the run started.
 //
-// A Meeseek calls it from one goroutine at a time and never while a caller
-// waits to start or stop a program. Each call gets a context with a deadline.
-// Whoever opened a storage closes it, after Meeseek.Shutdown has returned. If the
-// storage was too slow, Shutdown drops the calls still waiting after 5 seconds,
-// but the one call already in flight may still return afterwards.
+// A Meeseek reads a program's Summary when the program is added, and calls
+// Record from the goroutine of the run that ended, so calls for different
+// programs can run at the same time. Each call gets a context with a deadline.
+// Whoever opened a storage closes it, after Meeseek.Shutdown has returned: by
+// then every call has returned.
 type Storage interface {
 	// Record stores a completed run and counts it in its program's totals, which
 	// must not drop when old records are deleted. Totals.Add has the rules.
