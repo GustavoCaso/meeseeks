@@ -39,7 +39,7 @@ func (m *meeseek) record(record RunRecord) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), m.storageTimeout)
 	defer cancel()
-	if err := m.storage.Record(ctx, record); err != nil {
+	if err := m.storage.Store(ctx, record); err != nil {
 		m.warn("run record lost", record.ProgramName, err)
 	}
 }

@@ -16,9 +16,9 @@ import (
 func storedRecords(t *testing.T, storage Storage, name string) []RunRecord {
 	t.Helper()
 
-	records, err := storage.Records(t.Context(), name, time.Time{})
+	records, err := storage.RecordsSince(t.Context(), name, time.Time{})
 	if err != nil {
-		t.Fatalf("Records() error = %v", err)
+		t.Fatalf("RecordsSince() error = %v", err)
 	}
 	return records
 }
@@ -218,13 +218,13 @@ func TestMeeseek_StorageDoesNotDriveTheSchedule(t *testing.T) {
 
 	storage := NewMemoryStorage(Limits{})
 	exitCode := 0
-	if err := storage.Record(t.Context(), RunRecord{
+	if err := storage.Store(t.Context(), RunRecord{
 		ProgramName: "job",
 		StartedAt:   time.Now(),
 		State:       program.StateFinished,
 		ExitCode:    &exitCode,
 	}); err != nil {
-		t.Fatalf("Record() error = %v", err)
+		t.Fatalf("Store() error = %v", err)
 	}
 
 	runs := filepath.Join(t.TempDir(), "runs")
@@ -268,9 +268,13 @@ func (s *testStorage) call(ctx context.Context) error {
 	return s.err
 }
 
-func (s *testStorage) Record(ctx context.Context, _ RunRecord) error { return s.call(ctx) }
+func (s *testStorage) Store(ctx context.Context, _ RunRecord) error { return s.call(ctx) }
 
-func (s *testStorage) Records(ctx context.Context, _ string, _ time.Time) ([]RunRecord, error) {
+func (s *testStorage) RecordsSince(
+	ctx context.Context,
+	_ string,
+	_ time.Time,
+) ([]RunRecord, error) {
 	return nil, s.call(ctx)
 }
 
