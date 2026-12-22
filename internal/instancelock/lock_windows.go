@@ -1,4 +1,4 @@
-package server
+package instancelock
 
 import (
 	"errors"

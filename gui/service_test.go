@@ -6,11 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/GustavoCaso/meeseeks/internal/server"
+	"github.com/GustavoCaso/meeseeks/internal/api"
 )
 
 type fakeClient struct {
-	stopResp    *server.Response
+	stopResp    *api.Response
 	stopCtxs    []context.Context
 	runCalls    int
 	followCalls int
@@ -20,7 +20,7 @@ type fakeClient struct {
 	statsData    any
 
 	statsErr      error
-	reloadResp    *server.Response
+	reloadResp    *api.Response
 	reloadErr     error
 	reloadTimeout string
 	reloadCtx     context.Context
@@ -31,14 +31,14 @@ type fakeClient struct {
 	waitDelay     time.Duration
 }
 
-func (f *fakeClient) StatisticsWithoutLogs(context.Context, string) (*server.Response, error) {
+func (f *fakeClient) StatisticsWithoutLogs(context.Context, string) (*api.Response, error) {
 	if f.statsErr != nil {
 		return nil, f.statsErr
 	}
 	if f.statsData != nil {
-		return &server.Response{Success: true, Data: f.statsData}, nil
+		return &api.Response{Success: true, Data: f.statsData}, nil
 	}
-	return &server.Response{Success: true, Data: map[string]any{}}, nil
+	return &api.Response{Success: true, Data: map[string]any{}}, nil
 }
 
 func (f *fakeClient) FollowLogs(ctx context.Context, _ string, _ bool, _ chan []byte) error {
@@ -50,28 +50,28 @@ func (f *fakeClient) FollowLogs(ctx context.Context, _ string, _ bool, _ chan []
 	return nil
 }
 
-func (f *fakeClient) Stop(ctx context.Context, _, _ string) (*server.Response, error) {
+func (f *fakeClient) Stop(ctx context.Context, _, _ string) (*api.Response, error) {
 	f.stopCtxs = append(f.stopCtxs, ctx)
 	return f.stopResp, nil
 }
 
-func (f *fakeClient) RunProgram(context.Context, string, bool) (*server.Response, error) {
+func (f *fakeClient) RunProgram(context.Context, string, bool) (*api.Response, error) {
 	f.runCalls++
-	return &server.Response{Success: true}, nil
+	return &api.Response{Success: true}, nil
 }
 
-func (f *fakeClient) Reload(ctx context.Context, timeout string) (*server.Response, error) {
+func (f *fakeClient) Reload(ctx context.Context, timeout string) (*api.Response, error) {
 	f.reloadCtx = ctx
 	f.reloadTimeout = timeout
 	return f.reloadResp, f.reloadErr
 }
 
-func (f *fakeClient) Shutdown(context.Context) (*server.Response, error) {
+func (f *fakeClient) Shutdown(context.Context) (*api.Response, error) {
 	f.shutdownCalls++
 	if f.shutdownErr != nil {
 		return nil, f.shutdownErr
 	}
-	return &server.Response{Success: true}, nil
+	return &api.Response{Success: true}, nil
 }
 
 func (f *fakeClient) WaitUntilStopped(ctx context.Context) error {
@@ -162,7 +162,7 @@ func TestFollowLogsDoesNotStreamWhilePaused(t *testing.T) {
 }
 
 func TestRestartDoesNotRunWhenDaemonRejectsStop(t *testing.T) {
-	client := &fakeClient{stopResp: &server.Response{Success: false, Error: "program not found"}}
+	client := &fakeClient{stopResp: &api.Response{Success: false, Error: "program not found"}}
 	service := NewService(client, "")
 
 	err := service.Restart("missing")
@@ -202,7 +202,7 @@ func TestRefreshAttachesUsageHistory(t *testing.T) {
 }
 
 func TestStopRestartAndReloadHaveNoDeadline(t *testing.T) {
-	ok := &server.Response{Success: true}
+	ok := &api.Response{Success: true}
 	client := &fakeClient{stopResp: ok, reloadResp: ok}
 	service := NewService(client, "")
 

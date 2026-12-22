@@ -15,7 +15,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/GustavoCaso/meeseeks/internal/server"
+	"github.com/GustavoCaso/meeseeks/internal/api"
 	"github.com/GustavoCaso/meeseeks/internal/tui/components"
 	"github.com/GustavoCaso/meeseeks/pkg/meeseeks"
 )
@@ -25,7 +25,7 @@ const statusBarTickInterval = 2 * time.Second
 
 // App is the main TUI application model.
 type App struct {
-	client     *server.Client
+	client     *api.Client
 	configPath string
 	tabs       []tab.Tab
 	activeTab  int
@@ -41,7 +41,7 @@ type App struct {
 }
 
 // NewApp creates a new App instance.
-func NewApp(client *server.Client, configPath string, tabs []tab.Tab, version string) *App {
+func NewApp(client *api.Client, configPath string, tabs []tab.Tab, version string) *App {
 	ctx := tuiContext.Context{}
 	tabNames := make([]string, len(tabs))
 	for i, tab := range tabs {

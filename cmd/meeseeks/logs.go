@@ -10,8 +10,8 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/GustavoCaso/meeseeks/internal/api"
 	"github.com/GustavoCaso/meeseeks/internal/logger"
-	"github.com/GustavoCaso/meeseeks/internal/server"
 	"github.com/GustavoCaso/meeseeks/pkg/program"
 )
 
@@ -39,7 +39,7 @@ func logsCommand(args []string, _ *logger.Logger) error {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	client := server.NewClient(getSocketPath())
+	client := api.NewClient(getSocketPath())
 
 	if !*follow {
 		return nonFollowLogs(ctx, client, programName)
@@ -50,7 +50,7 @@ func logsCommand(args []string, _ *logger.Logger) error {
 
 func followLogs(
 	ctx context.Context,
-	client *server.Client,
+	client *api.Client,
 	programName string,
 	subscribeToPreviousLogs bool,
 ) error {
@@ -98,7 +98,7 @@ func followLogs(
 	return nil
 }
 
-func nonFollowLogs(ctx context.Context, client *server.Client, programName string) error {
+func nonFollowLogs(ctx context.Context, client *api.Client, programName string) error {
 	resp, err := client.Logs(ctx, programName)
 	if err != nil {
 		return err

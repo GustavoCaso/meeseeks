@@ -16,7 +16,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/GustavoCaso/meeseeks/internal/server"
+	"github.com/GustavoCaso/meeseeks/internal/api"
 	"github.com/GustavoCaso/meeseeks/internal/tui/messages"
 	"github.com/GustavoCaso/meeseeks/internal/tui/styles"
 )
@@ -89,7 +89,7 @@ func newConfigKeyMap() configKeyMap {
 
 // Config provides a YAML editor for the config file.
 type Config struct {
-	client       *server.Client
+	client       *api.Client
 	configPath   string
 	textarea     textarea.Model
 	viewport     viewport.Model
@@ -103,7 +103,7 @@ type Config struct {
 }
 
 // NewConfig creates a new Config tab.
-func NewConfig(client *server.Client, configPath string) *Config {
+func NewConfig(client *api.Client, configPath string) *Config {
 	ta := textarea.New()
 	ta.ShowLineNumbers = true
 

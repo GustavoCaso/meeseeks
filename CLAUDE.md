@@ -53,7 +53,9 @@ The project uses a Makefile for common development tasks:
 
 5. **Internal Components**:
    - `internal/config/` - YAML/JSON configuration parsing
-   - `internal/server/` - Unix socket daemon server/client
+   - `internal/server/` - Unix socket daemon server
+   - `internal/api/` - Unix socket client for the daemon, used by the CLI, TUI and desktop app
+   - `internal/instancelock/` - The kernel-held lock that keeps one daemon per config directory (ADR-0013)
    - `internal/login/` - Platform-specific start-at-login: launchd on macOS, systemd on Linux, Task Scheduler on Windows (ADR-0018)
    - `internal/logger/` - Internal logging infrastructure
    - `internal/format/` - Rendering of metrics shared by `status` and the TUI
@@ -144,7 +146,7 @@ Rules learned from review. Apply them to any code that tracks processes or draws
 - `pkg/logger/logger.go` - Public logging interface definition
 - `internal/config/config.go` - Configuration structure and validation
 - `internal/server/server.go` - Daemon mode Unix socket server
-- `internal/server/client.go` - Unix socket client for daemon communication
+- `internal/api/client.go` - Unix socket client for daemon communication
 
 ## Agent skills
 

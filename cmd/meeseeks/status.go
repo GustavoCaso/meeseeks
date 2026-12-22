@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/GustavoCaso/meeseeks/internal/api"
 	"github.com/GustavoCaso/meeseeks/internal/logger"
-	"github.com/GustavoCaso/meeseeks/internal/server"
 )
 
 const (
@@ -42,7 +42,7 @@ func statusCommand(args []string, _ *logger.Logger) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	client := server.NewClient(getSocketPath())
+	client := api.NewClient(getSocketPath())
 	resp, err := client.Statistics(ctx, programName)
 	if err != nil {
 		return err

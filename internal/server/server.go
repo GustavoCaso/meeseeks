@@ -13,19 +13,18 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GustavoCaso/meeseeks/internal/api"
 	"github.com/GustavoCaso/meeseeks/internal/config"
+	"github.com/GustavoCaso/meeseeks/internal/instancelock"
 	"github.com/GustavoCaso/meeseeks/internal/logger"
 	"github.com/GustavoCaso/meeseeks/pkg/meeseeks"
 	"github.com/GustavoCaso/meeseeks/pkg/program"
 )
 
-// ErrAlreadyRunning means another daemon owns this socket path.
-var ErrAlreadyRunning = errors.New("meeseeks is already running")
-
 type Server struct {
 	meeseeks   meeseeks.Meeseek
 	server     *http.Server
-	lock       *instanceLock
+	lock       *instancelock.Lock
 	sockPath   string
 	configPath string
 	mu         sync.RWMutex
@@ -37,12 +36,6 @@ type Server struct {
 	shutdownOnce      sync.Once
 
 	processes *processRegistry
-}
-
-type Response struct {
-	Success bool   `json:"success"`
-	Data    any    `json:"data,omitempty"`
-	Error   string `json:"error,omitempty"`
 }
 
 func New(
@@ -102,26 +95,26 @@ func (s *Server) Start(ctx context.Context) error {
 
 	// The lock must be held before touching the socket, which may belong to a
 	// running daemon until the lock proves otherwise.
-	lock, err := acquireInstanceLock(instanceLockPath(s.sockPath))
+	lock, err := instancelock.Acquire(instancelock.Path(s.sockPath))
 	if err != nil {
 		return err
 	}
 
 	// Programs from a crashed daemon must be gone before new copies start.
 	if err = s.processes.stopOrphans(); err != nil {
-		_ = lock.release()
+		_ = lock.Release()
 		return err
 	}
 
 	if err = os.RemoveAll(s.sockPath); err != nil {
-		_ = lock.release()
+		_ = lock.Release()
 		return fmt.Errorf("failed to remove existing socket: %w", err)
 	}
 
 	listenConfig := net.ListenConfig{}
 	listener, err := listenConfig.Listen(ctx, "unix", s.sockPath)
 	if err != nil {
-		_ = lock.release()
+		_ = lock.Release()
 		return fmt.Errorf("failed to create socket: %w", err)
 	}
 
@@ -162,7 +155,7 @@ func (s *Server) Stop() error {
 	errs = append(errs, s.meeseeks.Shutdown(s.timeout))
 
 	// Released last, so a new daemon cannot start while programs are stopping.
-	errs = append(errs, s.lock.release())
+	errs = append(errs, s.lock.Release())
 	s.lock = nil
 
 	return errors.Join(errs...)
@@ -215,16 +208,16 @@ func (s *Server) handleStatistics(w http.ResponseWriter, r *http.Request) {
 		for name, stat := range stats {
 			stats[name] = withLogs(stat, !withoutLogs)
 		}
-		handleResponse(w, Response{Success: true, Data: stats})
+		handleResponse(w, api.Response{Success: true, Data: stats})
 		return
 	}
 
 	stats, err := s.meeseeks.Statistic(programName)
 	if err != nil {
-		handleResponse(w, Response{Success: false, Error: err.Error()})
+		handleResponse(w, api.Response{Success: false, Error: err.Error()})
 		return
 	}
-	handleResponse(w, Response{Success: true, Data: withLogs(stats, !withoutLogs)})
+	handleResponse(w, api.Response{Success: true, Data: withLogs(stats, !withoutLogs)})
 }
 
 // withLogs returns stat, without its stdout and stderr unless include is set.
@@ -243,7 +236,7 @@ func (s *Server) handleFollowLogs(w http.ResponseWriter, r *http.Request) {
 	if programName == "" {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
-		resp := Response{Success: false, Error: "program name required"}
+		resp := api.Response{Success: false, Error: "program name required"}
 		handleResponse(w, resp)
 		return
 	}
@@ -254,7 +247,7 @@ func (s *Server) handleFollowLogs(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
-		resp := Response{Success: false, Error: err.Error()}
+		resp := api.Response{Success: false, Error: err.Error()}
 		handleResponse(w, resp)
 		return
 	}
@@ -265,7 +258,7 @@ func (s *Server) handleFollowLogs(w http.ResponseWriter, r *http.Request) {
 	if subscribeError != nil {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
-		resp := Response{Success: false, Error: subscribeError.Error()}
+		resp := api.Response{Success: false, Error: subscribeError.Error()}
 		handleResponse(w, resp)
 		return
 	}
@@ -314,19 +307,19 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 
 	programName := r.URL.Query().Get("program")
 	if programName == "" {
-		resp := Response{Success: false, Error: "program name required"}
+		resp := api.Response{Success: false, Error: "program name required"}
 		handleResponse(w, resp)
 		return
 	}
 
 	stats, err := s.meeseeks.Statistic(programName)
 	if err != nil {
-		resp := Response{Success: false, Error: "program not found"}
+		resp := api.Response{Success: false, Error: "program not found"}
 		handleResponse(w, resp)
 		return
 	}
 
-	resp := Response{Success: true, Data: map[string]any{
+	resp := api.Response{Success: true, Data: map[string]any{
 		"stdout": stats.Stdout,
 		"stderr": stats.Stderr,
 	}}
@@ -339,14 +332,14 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 	programName := r.URL.Query().Get("program")
 	timeoutString := r.URL.Query().Get("timeout")
 	if programName == "" {
-		resp := Response{Success: false, Error: "program name required"}
+		resp := api.Response{Success: false, Error: "program name required"}
 		handleResponse(w, resp)
 		return
 	}
 
 	duration, err := time.ParseDuration(timeoutString)
 	if err != nil {
-		resp := Response{
+		resp := api.Response{
 			Success: false,
 			Error:   fmt.Sprintf("error parsing timeout %s. %s", timeoutString, err.Error()),
 		}
@@ -359,11 +352,11 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 
 	err = s.meeseeks.Stop(programName, duration)
 	if err != nil {
-		resp := Response{Success: false, Error: err.Error()}
+		resp := api.Response{Success: false, Error: err.Error()}
 		handleResponse(w, resp)
 		return
 	}
-	resp := Response{Success: true, Data: fmt.Sprintf("%s stopped", programName)}
+	resp := api.Response{Success: true, Data: fmt.Sprintf("%s stopped", programName)}
 	handleResponse(w, resp)
 }
 
@@ -374,7 +367,7 @@ func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
 
 	duration, err := time.ParseDuration(timeoutString)
 	if err != nil {
-		resp := Response{
+		resp := api.Response{
 			Success: false,
 			Error:   fmt.Sprintf("error parsing timeout %s. %s", timeoutString, err.Error()),
 		}
@@ -384,7 +377,7 @@ func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
 
 	cfg, err := config.LoadConfig(s.configPath)
 	if err != nil {
-		resp := Response{
+		resp := api.Response{
 			Success: false,
 			Error:   fmt.Sprintf("failed to load config: %s", err.Error()),
 		}
@@ -401,7 +394,7 @@ func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
 			program.Tracker(s.processes),
 		)
 		if programErr != nil {
-			resp := Response{
+			resp := api.Response{
 				Success: false,
 				Error: fmt.Sprintf(
 					"failed to create program from configuration %s: %s",
@@ -420,7 +413,7 @@ func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 
 	s.meeseeks.Reload(context.Background(), programs, duration)
-	resp := Response{Success: true, Data: "meeseek configuration reloaded!"}
+	resp := api.Response{Success: true, Data: "meeseek configuration reloaded!"}
 	handleResponse(w, resp)
 }
 
@@ -429,7 +422,7 @@ func (s *Server) handleRunProgram(w http.ResponseWriter, r *http.Request) {
 
 	programName := r.URL.Query().Get("program")
 	if programName == "" {
-		resp := Response{Success: false, Error: "program name required"}
+		resp := api.Response{Success: false, Error: "program name required"}
 		handleResponse(w, resp)
 		return
 	}
@@ -438,7 +431,7 @@ func (s *Server) handleRunProgram(w http.ResponseWriter, r *http.Request) {
 	async, err := strconv.ParseBool(runAsync)
 
 	if err != nil {
-		resp := Response{Success: false, Error: err.Error()}
+		resp := api.Response{Success: false, Error: err.Error()}
 		handleResponse(w, resp)
 		return
 	}
@@ -453,7 +446,7 @@ func (s *Server) handleRunProgram(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if runErr != nil {
-		resp := Response{
+		resp := api.Response{
 			Success: false,
 			Error:   fmt.Sprintf("error executing program '%s'. %s", programName, runErr.Error()),
 		}
@@ -461,20 +454,20 @@ func (s *Server) handleRunProgram(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp := Response{Success: true}
+	resp := api.Response{Success: true}
 	handleResponse(w, resp)
 }
 
 func (s *Server) handleShutdown(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	handleResponse(w, Response{Success: true, Data: "meeseeks stopping"})
+	handleResponse(w, api.Response{Success: true, Data: "meeseeks stopping"})
 	s.shutdownOnce.Do(func() { close(s.shutdownRequested) })
 }
 
-func handleResponse(w http.ResponseWriter, resp Response) {
+func handleResponse(w http.ResponseWriter, resp api.Response) {
 	err := json.NewEncoder(w).Encode(resp)
 	if err != nil {
-		resp = Response{Success: false, Error: err.Error()}
+		resp = api.Response{Success: false, Error: err.Error()}
 		nestedError := json.NewEncoder(w).Encode(resp)
 		if nestedError != nil {
 			w.WriteHeader(http.StatusInternalServerError)

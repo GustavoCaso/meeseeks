@@ -13,7 +13,7 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
-	"github.com/GustavoCaso/meeseeks/internal/server"
+	"github.com/GustavoCaso/meeseeks/internal/api"
 	"github.com/GustavoCaso/meeseeks/pkg/meeseeks"
 )
 
@@ -43,14 +43,14 @@ const (
 // ansiEscape matches CSI and OSC terminal sequences, which a log view cannot render.
 var ansiEscape = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))`)
 
-// daemonClient is the part of server.Client the GUI depends on.
+// daemonClient is the part of api.Client the GUI depends on.
 type daemonClient interface {
-	StatisticsWithoutLogs(ctx context.Context, programName string) (*server.Response, error)
+	StatisticsWithoutLogs(ctx context.Context, programName string) (*api.Response, error)
 	FollowLogs(ctx context.Context, programName string, previous bool, lines chan []byte) error
-	Stop(ctx context.Context, programName, timeout string) (*server.Response, error)
-	RunProgram(ctx context.Context, programName string, async bool) (*server.Response, error)
-	Reload(ctx context.Context, timeout string) (*server.Response, error)
-	Shutdown(ctx context.Context) (*server.Response, error)
+	Stop(ctx context.Context, programName, timeout string) (*api.Response, error)
+	RunProgram(ctx context.Context, programName string, async bool) (*api.Response, error)
+	Reload(ctx context.Context, timeout string) (*api.Response, error)
+	Shutdown(ctx context.Context) (*api.Response, error)
 	WaitUntilStopped(ctx context.Context) error
 }
 
@@ -391,14 +391,14 @@ func (s *Service) pumpLogs(
 	}
 }
 
-func checkResponse(resp *server.Response, err error) error {
+func checkResponse(resp *api.Response, err error) error {
 	if err != nil {
 		return err
 	}
 	return responseError(resp)
 }
 
-func responseError(resp *server.Response) error {
+func responseError(resp *api.Response) error {
 	if resp == nil {
 		return errors.New("empty response from daemon")
 	}

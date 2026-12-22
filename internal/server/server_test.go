@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GustavoCaso/meeseeks/internal/api"
 	"github.com/GustavoCaso/meeseeks/internal/logger"
 	"github.com/GustavoCaso/meeseeks/pkg/program"
 )
@@ -52,15 +54,15 @@ func TestServer_HTTPHandlers(t *testing.T) {
 	// Give server time to start
 	time.Sleep(100 * time.Millisecond)
 
-	client := NewClient(sockPath)
+	client := api.NewClient(sockPath)
 
 	tests := []struct {
 		name   string
-		testFn func(t *testing.T, client *Client)
+		testFn func(t *testing.T, client *api.Client)
 	}{
 		{
 			name: "statistics all programs",
-			testFn: func(t *testing.T, client *Client) {
+			testFn: func(t *testing.T, client *api.Client) {
 				resp, err := client.Statistics(t.Context(), "")
 				if err != nil {
 					t.Fatalf("Statistics() unexpected error = %v", err)
@@ -76,7 +78,7 @@ func TestServer_HTTPHandlers(t *testing.T) {
 		},
 		{
 			name: "statistics specific program",
-			testFn: func(t *testing.T, client *Client) {
+			testFn: func(t *testing.T, client *api.Client) {
 				resp, err := client.Statistics(t.Context(), "test-program1")
 				if err != nil {
 					t.Fatalf("Statistics() unexpected error = %v", err)
@@ -92,8 +94,8 @@ func TestServer_HTTPHandlers(t *testing.T) {
 		},
 		{
 			name: "statistics without logs",
-			testFn: func(t *testing.T, client *Client) {
-				stdout := func(resp *Response) any {
+			testFn: func(t *testing.T, client *api.Client) {
+				stdout := func(resp *api.Response) any {
 					stats, _ := resp.Data.(map[string]any)
 					program, _ := stats["test-program1"].(map[string]any)
 					return program["stdout"]
@@ -133,7 +135,7 @@ func TestServer_HTTPHandlers(t *testing.T) {
 		},
 		{
 			name: "statistics nonexistent program",
-			testFn: func(t *testing.T, client *Client) {
+			testFn: func(t *testing.T, client *api.Client) {
 				resp, err := client.Statistics(t.Context(), "nonexistent")
 				if err != nil {
 					t.Fatalf("Statistics() unexpected error = %v", err)
@@ -149,7 +151,7 @@ func TestServer_HTTPHandlers(t *testing.T) {
 		},
 		{
 			name: "logs with program name",
-			testFn: func(t *testing.T, client *Client) {
+			testFn: func(t *testing.T, client *api.Client) {
 				resp, err := client.Logs(t.Context(), "test-program1")
 				if err != nil {
 					t.Fatalf("Logs() unexpected error = %v", err)
@@ -165,7 +167,7 @@ func TestServer_HTTPHandlers(t *testing.T) {
 		},
 		{
 			name: "logs nonexistent program",
-			testFn: func(t *testing.T, client *Client) {
+			testFn: func(t *testing.T, client *api.Client) {
 				resp, err := client.Logs(t.Context(), "nonexistent")
 				if err != nil {
 					t.Fatalf("Logs() unexpected error = %v", err)
@@ -181,7 +183,7 @@ func TestServer_HTTPHandlers(t *testing.T) {
 		},
 		{
 			name: "logs no program",
-			testFn: func(t *testing.T, client *Client) {
+			testFn: func(t *testing.T, client *api.Client) {
 				resp, err := client.Logs(t.Context(), "")
 				if err != nil {
 					t.Fatalf("Logs() unexpected error = %v", err)
@@ -197,7 +199,7 @@ func TestServer_HTTPHandlers(t *testing.T) {
 		},
 		{
 			name: "stop command without program name",
-			testFn: func(t *testing.T, client *Client) {
+			testFn: func(t *testing.T, client *api.Client) {
 				resp, err := client.Stop(t.Context(), "", "5s")
 				if err != nil {
 					t.Fatalf("Stop() unexpected error = %v", err)
@@ -213,7 +215,7 @@ func TestServer_HTTPHandlers(t *testing.T) {
 		},
 		{
 			name: "stop command invalid timeout",
-			testFn: func(t *testing.T, client *Client) {
+			testFn: func(t *testing.T, client *api.Client) {
 				resp, err := client.Stop(t.Context(), "test-program2", "hello")
 				if err != nil {
 					t.Fatalf("Stop() unexpected error = %v", err)
@@ -229,7 +231,7 @@ func TestServer_HTTPHandlers(t *testing.T) {
 		},
 		{
 			name: "stop request with program name",
-			testFn: func(t *testing.T, client *Client) {
+			testFn: func(t *testing.T, client *api.Client) {
 				resp, err := client.Stop(t.Context(), "test-program2", "5s")
 				if err != nil {
 					t.Fatalf("Stop() unexpected error = %v", err)
@@ -245,7 +247,7 @@ func TestServer_HTTPHandlers(t *testing.T) {
 		},
 		{
 			name: "run with empty program name",
-			testFn: func(t *testing.T, client *Client) {
+			testFn: func(t *testing.T, client *api.Client) {
 				resp, err := client.RunProgram(t.Context(), "", false)
 				if err != nil {
 					t.Fatalf("RunProgram() unexpected error = %v", err)
@@ -265,7 +267,7 @@ func TestServer_HTTPHandlers(t *testing.T) {
 		},
 		{
 			name: "run with non existing program name",
-			testFn: func(t *testing.T, client *Client) {
+			testFn: func(t *testing.T, client *api.Client) {
 				resp, err := client.RunProgram(t.Context(), "nonexistent-program", false)
 				if err != nil {
 					t.Fatalf("RunProgram() unexpected error = %v", err)
@@ -285,7 +287,7 @@ func TestServer_HTTPHandlers(t *testing.T) {
 		},
 		{
 			name: "run program successfully",
-			testFn: func(t *testing.T, client *Client) {
+			testFn: func(t *testing.T, client *api.Client) {
 				resp, err := client.RunProgram(t.Context(), "test-program1", false)
 				if err != nil {
 					t.Fatalf("RunProgram() unexpected error = %v", err)
@@ -301,7 +303,7 @@ func TestServer_HTTPHandlers(t *testing.T) {
 		},
 		{
 			name: "reload config. invalid timeout",
-			testFn: func(t *testing.T, client *Client) {
+			testFn: func(t *testing.T, client *api.Client) {
 				resp, err := client.Reload(t.Context(), "hello")
 				if err != nil {
 					t.Fatalf("RunProgram() unexpected error = %v", err)
@@ -321,7 +323,7 @@ func TestServer_HTTPHandlers(t *testing.T) {
 		},
 		{
 			name: "reload config",
-			testFn: func(t *testing.T, client *Client) {
+			testFn: func(t *testing.T, client *api.Client) {
 				resp, err := client.Reload(t.Context(), "1s")
 				if err != nil {
 					t.Fatalf("RunProgram() unexpected error = %v", err)
@@ -390,7 +392,7 @@ func TestServer_FailLoadConfigNotPresent(t *testing.T) {
 
 func TestClient_ConnectToNonExistentDaemon(t *testing.T) {
 	t.Parallel()
-	client := NewClient("/nonexistent/path.sock")
+	client := api.NewClient("/nonexistent/path.sock")
 
 	_, err := client.Statistics(t.Context(), "")
 	if err == nil {
@@ -448,7 +450,7 @@ func TestServer_ConcurrentConnections(t *testing.T) {
 
 	for i := range numClients {
 		go func(_ int) {
-			client := NewClient(sockPath)
+			client := api.NewClient(sockPath)
 			resp, err := client.Statistics(t.Context(), "")
 			if err != nil {
 				results <- err
@@ -512,7 +514,7 @@ func BenchmarkServer_HandleRequest(b *testing.B) {
 
 	time.Sleep(100 * time.Millisecond) // Give server time to start
 
-	client := NewClient(sockPath)
+	client := api.NewClient(sockPath)
 
 	for b.Loop() {
 		_, _ = client.Statistics(b.Context(), "")
@@ -561,7 +563,7 @@ func TestFollowLogs(t *testing.T) {
 			s.Stop()
 		})
 
-		client := NewClient(sockPath)
+		client := api.NewClient(sockPath)
 
 		logLines := make(chan []byte, 10)
 		err = client.FollowLogs(ctx, "streaming-program", true, logLines)
@@ -651,7 +653,7 @@ func TestFollowLogs(t *testing.T) {
 			s.Stop()
 		})
 
-		client := NewClient(sockPath)
+		client := api.NewClient(sockPath)
 		logLines := make(chan []byte, 10)
 
 		err = client.FollowLogs(ctx, "nonexistent", true, logLines)
@@ -707,7 +709,7 @@ func TestFollowLogs(t *testing.T) {
 			s.Stop()
 		})
 
-		client := NewClient(sockPath)
+		client := api.NewClient(sockPath)
 		logLines := make(chan []byte, 10)
 
 		err = client.FollowLogs(ctx, "", true, logLines)
@@ -759,7 +761,7 @@ func TestFollowLogs(t *testing.T) {
 			s.Stop()
 		})
 
-		client := NewClient(sockPath)
+		client := api.NewClient(sockPath)
 		logLines := make(chan []byte, 10)
 
 		err = client.FollowLogs(ctx, "mixed-output", true, logLines)
@@ -854,7 +856,7 @@ func TestFollowLogs(t *testing.T) {
 		streamCtx, streamCancel := context.WithCancel(ctx)
 		defer streamCancel()
 
-		client := NewClient(sockPath)
+		client := api.NewClient(sockPath)
 		logLines := make(chan []byte, 10)
 
 		err = client.FollowLogs(streamCtx, "long-runner", true, logLines)
@@ -948,11 +950,23 @@ func TestServer_FollowLogsInvalidBoolReturns400(t *testing.T) {
 
 	time.Sleep(100 * time.Millisecond)
 
-	client := NewClient(sockPath)
-
-	resp, err := client.client.Get(
+	// A raw request, because the client always sends a valid value.
+	httpClient := &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", sockPath)
+		},
+	}}
+	request, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodGet,
 		"http://unix/follow-logs?program=test-program1&subscribe_to_previous_logs=bogus",
+		nil,
 	)
+	if err != nil {
+		t.Fatalf("NewRequest() error = %v", err)
+	}
+	resp, err := httpClient.Do(request)
 	if err != nil {
 		t.Fatalf("Get() unexpected error = %v", err)
 	}
@@ -1001,7 +1015,7 @@ func TestClient_DialUsesRequestContext(t *testing.T) {
 	staleCtx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	client := NewClient(sockPath)
+	client := api.NewClient(sockPath)
 
 	resp, err := client.Statistics(t.Context(), "")
 	if err != nil {

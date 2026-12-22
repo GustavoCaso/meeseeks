@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/GustavoCaso/meeseeks/internal/api"
 	"github.com/GustavoCaso/meeseeks/internal/logger"
-	"github.com/GustavoCaso/meeseeks/internal/server"
 )
 
 func runCommand(args []string, logger *logger.Logger) error {
@@ -39,7 +39,7 @@ func runCommand(args []string, logger *logger.Logger) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	client := server.NewClient(getSocketPath())
+	client := api.NewClient(getSocketPath())
 
 	if !*printLogs {
 		resp, err := client.RunProgram(ctx, programName, false)

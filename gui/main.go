@@ -14,8 +14,8 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 
+	"github.com/GustavoCaso/meeseeks/internal/api"
 	"github.com/GustavoCaso/meeseeks/internal/login"
-	"github.com/GustavoCaso/meeseeks/internal/server"
 )
 
 const plutilPath = "/usr/bin/plutil"
@@ -33,7 +33,7 @@ func main() {
 	}
 
 	dir := configDir()
-	client := server.NewClient(filepath.Join(dir, "meeseeks.sock"))
+	client := api.NewClient(filepath.Join(dir, "meeseeks.sock"))
 	service := NewService(client, filepath.Join(dir, "meeseeks.pid"))
 	service.launchctl = runLaunchctl
 	editor := NewConfigEditor(filepath.Join(dir, "config.yaml"), service.Reload)
