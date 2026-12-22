@@ -178,9 +178,9 @@ func TestServer_RecordsTheLastRunBeforeClosingTheDatabase(t *testing.T) {
 		t.Fatalf("sqlite.Open() error = %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	records, err := db.Records(t.Context(), "job", time.Time{})
+	records, err := db.RecordsSince(t.Context(), "job", time.Time{})
 	if err != nil {
-		t.Fatalf("Records() error = %v", err)
+		t.Fatalf("RecordsSince() error = %v", err)
 	}
 	if len(records) != 1 || !records[0].Interrupted {
 		t.Fatalf("records after Stop = %+v, want the run Stop interrupted", records)

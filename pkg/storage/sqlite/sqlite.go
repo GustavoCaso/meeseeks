@@ -145,8 +145,8 @@ func (s *Storage) prepare(ctx context.Context) error {
 	})
 }
 
-// Record implements meeseeks.Storage.
-func (s *Storage) Record(ctx context.Context, record meeseeks.RunRecord) error {
+// Store implements meeseeks.Storage.
+func (s *Storage) Store(ctx context.Context, record meeseeks.RunRecord) error {
 	err := s.inTransaction(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx,
 			"INSERT INTO run_records ("+recordColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -232,8 +232,8 @@ func (s *Storage) deleteExcessOf(ctx context.Context, tx *sql.Tx, programName st
 	return nil
 }
 
-// Records implements meeseeks.Storage.
-func (s *Storage) Records(
+// RecordsSince implements meeseeks.Storage.
+func (s *Storage) RecordsSince(
 	ctx context.Context,
 	programName string,
 	since time.Time,

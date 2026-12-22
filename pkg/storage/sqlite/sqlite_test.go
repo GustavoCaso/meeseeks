@@ -54,8 +54,8 @@ func TestOpen_KeepsRecordsAndAppliesNewLimits(t *testing.T) {
 			State:       program.StateFinished,
 			ExitCode:    &exitCode,
 		}
-		if err := first.Record(t.Context(), record); err != nil {
-			t.Fatalf("Record() error = %v", err)
+		if err := first.Store(t.Context(), record); err != nil {
+			t.Fatalf("Store() error = %v", err)
 		}
 	}
 	base := time.Now().Add(-time.Hour)
@@ -72,9 +72,9 @@ func TestOpen_KeepsRecordsAndAppliesNewLimits(t *testing.T) {
 
 	second := openForTest(t, path, meeseeks.Limits{MaxAge: 2 * time.Hour, MaxRecordsPerProgram: 2})
 	for name, want := range map[string]int{"job": 2, "old": 0} {
-		records, err := second.Records(t.Context(), name, time.Time{})
+		records, err := second.RecordsSince(t.Context(), name, time.Time{})
 		if err != nil {
-			t.Fatalf("Records() error = %v", err)
+			t.Fatalf("RecordsSince() error = %v", err)
 		}
 		if len(records) != want {
 			t.Errorf("%s has %d records after reopening, want %d", name, len(records), want)
