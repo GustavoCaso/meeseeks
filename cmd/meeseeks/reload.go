@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/GustavoCaso/meeseeks/internal/api"
 	"github.com/GustavoCaso/meeseeks/internal/logger"
-	"github.com/GustavoCaso/meeseeks/internal/server"
 )
 
 func reloadCommand(args []string, _ *logger.Logger) error {
@@ -28,7 +28,7 @@ func reloadCommand(args []string, _ *logger.Logger) error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	client := server.NewClient(getSocketPath())
+	client := api.NewClient(getSocketPath())
 	resp, err := client.Reload(ctx, *timeout)
 	if err != nil {
 		return err

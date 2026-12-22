@@ -1,4 +1,6 @@
-package server
+// Package api is the client side of the daemon's Unix socket, used by the
+// CLI, the TUI and the desktop app.
+package api
 
 import (
 	"bufio"
@@ -14,10 +16,19 @@ import (
 	"os"
 	"strconv"
 	"time"
+
+	"github.com/GustavoCaso/meeseeks/internal/instancelock"
 )
 
 // stopPollInterval is how often a client checks whether the daemon has exited.
 const stopPollInterval = 20 * time.Millisecond
+
+// Response is what the daemon answers to every request.
+type Response struct {
+	Success bool   `json:"success"`
+	Data    any    `json:"data,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
 
 type Client struct {
 	sockPath string
@@ -184,11 +195,11 @@ func (c *Client) WaitUntilStopped(ctx context.Context) error {
 	defer ticker.Stop()
 
 	for {
-		lock, err := acquireInstanceLock(instanceLockPath(c.sockPath))
+		lock, err := instancelock.Acquire(instancelock.Path(c.sockPath))
 		if err == nil {
-			return lock.release()
+			return lock.Release()
 		}
-		if !errors.Is(err, ErrAlreadyRunning) {
+		if !errors.Is(err, instancelock.ErrAlreadyRunning) {
 			return err
 		}
 

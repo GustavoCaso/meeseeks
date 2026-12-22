@@ -7,8 +7,8 @@ import (
 	"os"
 	"time"
 
+	"github.com/GustavoCaso/meeseeks/internal/api"
 	"github.com/GustavoCaso/meeseeks/internal/logger"
-	"github.com/GustavoCaso/meeseeks/internal/server"
 )
 
 // exitTimeout bounds how long exit waits for programs to stop.
@@ -28,7 +28,7 @@ func exitCommand(args []string, _ *logger.Logger) error {
 	ctx, cancel := context.WithTimeout(context.Background(), exitTimeout)
 	defer cancel()
 
-	client := server.NewClient(getSocketPath())
+	client := api.NewClient(getSocketPath())
 
 	resp, err := client.Shutdown(ctx)
 	if err != nil {

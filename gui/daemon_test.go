@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GustavoCaso/meeseeks/internal/api"
 	"github.com/GustavoCaso/meeseeks/internal/login"
-	"github.com/GustavoCaso/meeseeks/internal/server"
 )
 
 type launchctlResult struct {
@@ -89,7 +89,7 @@ func TestRefreshIncludesDaemonPID(t *testing.T) {
 }
 
 func TestReloadAnnouncesSuccess(t *testing.T) {
-	client := &fakeClient{reloadResp: &server.Response{Success: true}}
+	client := &fakeClient{reloadResp: &api.Response{Success: true}}
 	service := NewService(client, "")
 	var events []string
 	service.emit = func(name string, _ any) { events = append(events, name) }
@@ -102,7 +102,7 @@ func TestReloadAnnouncesSuccess(t *testing.T) {
 	}
 
 	events = nil
-	client.reloadResp = &server.Response{Success: false, Error: "boom"}
+	client.reloadResp = &api.Response{Success: false, Error: "boom"}
 	if err := service.Reload(); err == nil {
 		t.Fatal("Reload() error = nil")
 	}
@@ -113,7 +113,7 @@ func TestReloadAnnouncesSuccess(t *testing.T) {
 
 func TestReloadReturnsDaemonError(t *testing.T) {
 	client := &fakeClient{
-		reloadResp: &server.Response{Success: false, Error: "failed to load config: boom"},
+		reloadResp: &api.Response{Success: false, Error: "failed to load config: boom"},
 	}
 	err := NewService(client, "").Reload()
 	if err == nil || err.Error() != "failed to load config: boom" || client.reloadTimeout != "5s" {
