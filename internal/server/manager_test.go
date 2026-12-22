@@ -1,0 +1,85 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/GustavoCaso/meeseeks/internal/api"
+
+	"github.com/GustavoCaso/meeseeks/internal/logger"
+)
+
+// newUnstartedServer returns a server that was created but not started.
+func newUnstartedServer(t *testing.T, dir, content string) *Server {
+	t.Helper()
+
+	s, err := New(
+		filepath.Join(dir, "meeseeks.sock"), writeConfig(t, dir, content), logger.New(),
+		2*time.Second,
+	)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	return s
+}
+
+func TestServer_WaitBeforeStartReturnsAtOnce(t *testing.T) {
+	s := newUnstartedServer(t, shortTempDir(t), quickJob)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := s.Wait(ctx); err != nil {
+		t.Fatalf("Wait() before Start error = %v", err)
+	}
+}
+
+func TestServer_RequestsBeforeStartAreRefused(t *testing.T) {
+	s := newUnstartedServer(t, shortTempDir(t), quickJob)
+
+	for _, path := range []string{
+		"/statistics", "/reload?timeout=1s", "/logs?program=job", "/follow-logs?program=job",
+		"/stop?program=job&timeout=1s", "/run-program?program=job",
+	} {
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+		s.server.Handler.ServeHTTP(recorder, request)
+
+		var resp api.Response
+		if err := json.Unmarshal(recorder.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("%s: decode %q: %v", path, recorder.Body.String(), err)
+		}
+		if resp.Success || resp.Error == "" {
+			t.Errorf("%s answered %+v before Start, want an error", path, resp)
+		}
+	}
+}
+
+func TestServer_StartAfterStopUsesTheReloadedConfig(t *testing.T) {
+	dir := shortTempDir(t)
+	s := startStorageServer(t, dir, quickJob, logger.New())
+
+	other := "programs:\n  - name: other\n    command: echo\n"
+	writeConfig(t, dir, other)
+	resp, err := api.NewClient(s.sockPath).Reload(t.Context(), "1s")
+	if err != nil || !resp.Success {
+		t.Fatalf("Reload() = %+v, %v", resp, err)
+	}
+	if err = s.Stop(); err != nil {
+		t.Fatalf("Stop() error = %v", err)
+	}
+
+	if err = s.Start(t.Context()); err != nil {
+		t.Fatalf("second Start() error = %v", err)
+	}
+	t.Cleanup(func() { _ = s.Stop() })
+
+	stats := s.meeseeks.Statistics()
+	if _, ok := stats["other"]; !ok || len(stats) != 1 {
+		t.Fatalf("programs after the second Start = %v, want only the reloaded one", stats)
+	}
+}
