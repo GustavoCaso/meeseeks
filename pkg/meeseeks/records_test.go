@@ -251,27 +251,31 @@ func TestMeeseekReload_RemovedProgramGetsItsHistoryBack(t *testing.T) {
 }
 
 // testStorage fails every call with err, or blocks every call until release
-// closes. It ignores contexts, as a careless implementation might.
+// closes or its context ends.
 type testStorage struct {
 	err     error
 	release chan struct{}
 }
 
-func (s *testStorage) call() error {
+func (s *testStorage) call(ctx context.Context) error {
 	if s.release != nil {
-		<-s.release
+		select {
+		case <-s.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 	return s.err
 }
 
-func (s *testStorage) Record(context.Context, RunRecord) error { return s.call() }
+func (s *testStorage) Record(ctx context.Context, _ RunRecord) error { return s.call(ctx) }
 
-func (s *testStorage) Records(context.Context, string, time.Time) ([]RunRecord, error) {
-	return nil, s.call()
+func (s *testStorage) Records(ctx context.Context, _ string, _ time.Time) ([]RunRecord, error) {
+	return nil, s.call(ctx)
 }
 
-func (s *testStorage) Summary(context.Context, string) (Summary, error) {
-	return Summary{}, s.call()
+func (s *testStorage) Summary(ctx context.Context, _ string) (Summary, error) {
+	return Summary{}, s.call(ctx)
 }
 
 // warnings is a logger that keeps the warnings it gets.
@@ -295,18 +299,6 @@ func (w *warnings) contains(msg string) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return slices.Contains(w.messages, msg)
-}
-
-func (w *warnings) count(msg string) int {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	n := 0
-	for _, m := range w.messages {
-		if m == msg {
-			n++
-		}
-	}
-	return n
 }
 
 func TestMeeseek_FailingStorageLosesOnlyTheRecord(t *testing.T) {
@@ -334,35 +326,31 @@ func TestMeeseek_FailingStorageLosesOnlyTheRecord(t *testing.T) {
 	}
 }
 
-func TestMeeseek_BlockedStorageDoesNotHoldUpPrograms(t *testing.T) {
+func TestMeeseek_HungStorageDelaysOnlyUntilItsTimeout(t *testing.T) {
 	t.Parallel()
 
 	release := make(chan struct{})
 	defer close(release)
 
 	logged := &warnings{}
-	runs := filepath.Join(t.TempDir(), "runs")
 	m := New(Logger(logged), WithStorage(&testStorage{release: release}))
 	manager, ok := m.(*meeseek)
 	if !ok {
 		t.Fatalf("New() = %T, want *meeseek", m)
 	}
-	manager.history.loadTimeout = 50 * time.Millisecond
-	manager.history.flushTimeout = 50 * time.Millisecond
-	manager.history.maxPending = 2
+	manager.storageTimeout = 50 * time.Millisecond
 
-	addProgram(t, m, recordingProgram("long", runs))
+	// Reading the stored summary times out, so the program starts from zero.
 	addProgram(t, m, program.New("quick", "echo", program.InitialDelay(time.Hour)))
+	m.Start(t.Context())
 
 	finished := make(chan error, 1)
 	go func() {
-		m.Start(t.Context())
-		err := m.Run("quick")
-		for range 3 {
+		var err error
+		for range 4 {
 			err = errors.Join(err, m.Run("quick"))
 		}
-		err = errors.Join(err, m.Stop("long", 5*time.Second), m.Shutdown(5*time.Second))
-		finished <- err
+		finished <- errors.Join(err, m.Shutdown(5*time.Second))
 	}()
 
 	select {
@@ -371,174 +359,13 @@ func TestMeeseek_BlockedStorageDoesNotHoldUpPrograms(t *testing.T) {
 			t.Fatalf("managing programs failed: %v", err)
 		}
 	case <-time.After(20 * time.Second):
-		t.Fatal("a blocked storage held up the programs")
+		t.Fatal("a hung storage held up the program past its timeout")
 	}
 
 	requireCounts(t, statistic(t, m, "quick"), 4, 0, 0)
-	if !logged.contains("run record lost") {
-		t.Fatal("a record that did not fit in the queue was not logged")
-	}
-}
-
-// gateStorage blocks every call until release closes, and tells started when a
-// call begins. It counts the calls that reach it.
-type gateStorage struct {
-	*MemoryStorage
-
-	started chan struct{}
-	release chan struct{}
-
-	mu      sync.Mutex
-	records int
-}
-
-func newGateStorage() *gateStorage {
-	return &gateStorage{
-		MemoryStorage: NewMemoryStorage(Limits{}),
-		started:       make(chan struct{}, 1),
-		release:       make(chan struct{}),
-	}
-}
-
-func (s *gateStorage) wait() {
-	select {
-	case s.started <- struct{}{}:
-	default:
-	}
-	<-s.release
-}
-
-func (s *gateStorage) Record(ctx context.Context, record RunRecord) error {
-	s.wait()
-	s.mu.Lock()
-	s.records++
-	s.mu.Unlock()
-	return s.MemoryStorage.Record(ctx, record)
-}
-
-func (s *gateStorage) Summary(ctx context.Context, name string) (Summary, error) {
-	s.wait()
-	return s.MemoryStorage.Summary(ctx, name)
-}
-
-func (s *gateStorage) recordCalls() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.records
-}
-
-// waitUntilIdle waits until the history has no storage call left to make.
-func waitUntilIdle(t *testing.T, h *history) {
-	t.Helper()
-
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		h.mu.Lock()
-		idle := h.idle == nil
-		h.mu.Unlock()
-		if idle {
-			return
+	for _, want := range []string{"could not read earlier runs of program", "run record lost"} {
+		if !logged.contains(want) {
+			t.Errorf("the hung storage was not logged as %q", want)
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("the history never made its last storage call")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-}
-
-func finishedRecord(name string) RunRecord {
-	exitCode := 0
-	return RunRecord{
-		ProgramName: name,
-		StartedAt:   time.Now(),
-		Duration:    time.Second,
-		State:       program.StateFinished,
-		ExitCode:    &exitCode,
-	}
-}
-
-func TestHistory_StopDropsWhatIsStillQueued(t *testing.T) {
-	t.Parallel()
-
-	storage := newGateStorage()
-	logged := &warnings{}
-	h := newHistory(storage, logged)
-	h.flushTimeout = 50 * time.Millisecond
-
-	h.track("job")
-	<-storage.started
-	for range 3 {
-		h.record(finishedRecord("job"))
-	}
-
-	h.stop()
-
-	// Logged before stop returns, so nothing reaches a logger its owner closes
-	// after Shutdown. The load is still in flight.
-	if got := logged.count("run record lost"); got != 3 {
-		t.Fatalf("stop returned with %d of 3 dropped records logged as lost", got)
-	}
-
-	close(storage.release)
-	waitUntilIdle(t, h)
-
-	if got := storage.recordCalls(); got != 0 {
-		t.Fatalf("%d queued records reached the storage after stop, want none", got)
-	}
-
-	h.record(finishedRecord("job"))
-	if got := storage.recordCalls(); got != 0 {
-		t.Fatalf("a record reached the storage after stop, got %d calls", got)
-	}
-}
-
-func TestHistory_ReadsTheStoredSummaryAfterAFullQueue(t *testing.T) {
-	t.Parallel()
-
-	storage := newGateStorage()
-	for _, name := range []string{"job", "other", "lost"} {
-		if err := storage.MemoryStorage.Record(t.Context(), finishedRecord(name)); err != nil {
-			t.Fatalf("Record() error = %v", err)
-		}
-		if err := storage.MemoryStorage.Record(t.Context(), finishedRecord(name)); err != nil {
-			t.Fatalf("Record() error = %v", err)
-		}
-	}
-
-	h := newHistory(storage, &warnings{})
-	h.maxPending = 1
-
-	h.track("busy") // In flight, blocked.
-	<-storage.started
-	h.track("queued") // Fills the queue.
-	h.track("job")    // Rejected.
-	h.track("other")  // Rejected.
-	h.track("lost")   // Rejected.
-	// Rejected as well, so the storage never gets it, but it still counts.
-	h.record(finishedRecord("lost"))
-	close(storage.release)
-	waitUntilIdle(t, h)
-
-	// A summary asks again.
-	if got := h.summary("job").Totals.Successful; got != 2 {
-		t.Fatalf("job Successful = %d, want the 2 stored runs", got)
-	}
-
-	// A record asks again, and the run it records is not counted twice.
-	h.record(finishedRecord("other"))
-	if got := h.summary("other").Totals.Successful; got != 3 {
-		t.Fatalf("other Successful = %d, want 3", got)
-	}
-	waitUntilIdle(t, h)
-	if got := h.summary("other").Totals.Successful; got != 3 {
-		t.Fatalf("other Successful = %d after the record was stored, want 3", got)
-	}
-
-	// A run whose record was lost before the stored summary was read is not in
-	// that summary, and still counts.
-	h.record(finishedRecord("lost"))
-	waitUntilIdle(t, h)
-	if got := h.summary("lost").Totals.Successful; got != 4 {
-		t.Fatalf("lost Successful = %d, want 2 stored + 1 lost + 1 recorded", got)
 	}
 }

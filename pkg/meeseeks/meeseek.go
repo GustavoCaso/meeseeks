@@ -18,10 +18,6 @@ import (
 
 const intervalCheckDuration = 1 * time.Second
 
-// defaultMemoryRecords is how many run records of each program are kept when no
-// storage is configured.
-const defaultMemoryRecords = 1000
-
 // Meeseek defines the interface for managing multiple programs with scheduling capabilities.
 // It provides methods for adding programs, controlling execution, monitoring statistics,
 // and managing the lifecycle of all managed programs.
@@ -75,8 +71,7 @@ type Meeseek interface {
 	// The map is keyed by program name.
 	Statistics() map[string]Statistics
 	// Shutdown gracefully stops all managed programs with the specified timeout, and
-	// returns once their runs are stored, or after 5 seconds if the storage is too slow.
-	// Close a custom storage after that.
+	// returns once their runs are stored. Close a custom storage after that.
 	// Returns any errors encountered during the shutdown process.
 	Shutdown(timeout time.Duration) error
 }
@@ -150,7 +145,10 @@ type meeseek struct {
 	mu           sync.RWMutex
 	logger       logger.Logger
 	storage      Storage
-	history      *history
+	// summaries holds each program's totals and last record, by name. They are
+	// kept for removed programs, which get them back when added again.
+	summaries      map[string]*Summary
+	storageTimeout time.Duration
 
 	schedulerTick time.Duration // How often schedules check whether a run is due
 }
@@ -163,8 +161,10 @@ func New(opts ...Option) Meeseek {
 		programs:     make(map[string]program.Program),
 		supervisions: make(map[string][]*supervision),
 		executions:   make(map[string]*executionTrack),
+		summaries:    make(map[string]*Summary),
 
-		schedulerTick: intervalCheckDuration,
+		schedulerTick:  intervalCheckDuration,
+		storageTimeout: storageTimeout,
 	}
 
 	for _, opt := range opts {
@@ -172,25 +172,30 @@ func New(opts ...Option) Meeseek {
 	}
 
 	if m.storage == nil {
-		m.storage = NewMemoryStorage(Limits{MaxRecordsPerProgram: defaultMemoryRecords})
+		// Statistics need only the totals and the last record.
+		m.storage = NewMemoryStorage(Limits{MaxRecordsPerProgram: 1})
 	}
-	m.history = newHistory(m.storage, m.logger)
 
 	return m
 }
 
 func (m *meeseek) AddProgram(prog program.Program) error {
+	name := prog.Name()
+	// Read without m.mu, so a slow storage holds up only this call.
+	stored := m.storedSummary(name)
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	name := prog.Name()
 	if _, exists := m.programs[name]; exists {
 		return fmt.Errorf("duplicated %s program", name)
 	}
 
 	m.programs[name] = prog
 	m.executions[name] = &executionTrack{}
-	m.history.track(name)
+	if _, known := m.summaries[name]; !known {
+		m.summaries[name] = stored
+	}
 	return nil
 }
 
@@ -261,7 +266,9 @@ func (m *meeseek) Reload(ctx context.Context, programs []program.Program, deadli
 		}
 		next[name] = prog
 		m.executions[name] = &executionTrack{}
-		m.history.track(name)
+		if _, known := m.summaries[name]; !known {
+			m.summaries[name] = m.storedSummary(name)
+		}
 		added = append(added, prog)
 	}
 	m.programs = next
@@ -357,8 +364,6 @@ func (m *meeseek) Wait(ctx context.Context) error {
 	case <-ctx.Done():
 		return errors.New("context cancelled while waiting for programs to finalize")
 	case <-done:
-		// The caller may exit next, so the storage must have every record.
-		_ = m.history.flush(ctx)
 		return nil
 	}
 }
@@ -392,9 +397,10 @@ func (m *meeseek) Statistic(programName string) (Statistics, error) {
 		return Statistics{}, fmt.Errorf("execution information for %s not present", programName)
 	}
 	lastRunAt := execRun.lastRunAt
+	summary := m.summaryLocked(programName)
 	m.mu.RUnlock()
 
-	return m.collectProgramStatistics(prog, lastRunAt), nil
+	return m.collectProgramStatistics(prog, lastRunAt, summary), nil
 }
 
 func (m *meeseek) Statistics() map[string]Statistics {
@@ -404,11 +410,15 @@ func (m *meeseek) Statistics() map[string]Statistics {
 	for name, execRun := range m.executions {
 		lastRuns[name] = execRun.lastRunAt
 	}
+	summaries := make(map[string]Summary, len(programs))
+	for name := range programs {
+		summaries[name] = m.summaryLocked(name)
+	}
 	m.mu.RUnlock()
 
 	statistics := make(map[string]Statistics, len(programs))
 	for name, prog := range programs {
-		statistics[name] = m.collectProgramStatistics(prog, lastRuns[name])
+		statistics[name] = m.collectProgramStatistics(prog, lastRuns[name], summaries[name])
 	}
 
 	return statistics
@@ -427,9 +437,8 @@ func (m *meeseek) Shutdown(timeout time.Duration) error {
 	// that started just as the stop arrived or one running its callback. Every
 	// such run is cancelled above and escalates to SIGKILL, so waiting here
 	// ends, and the caller knows nothing it launched is still running.
-	m.wg.Wait()
 	// Runs are recorded before they leave the wait group.
-	m.history.stop()
+	m.wg.Wait()
 
 	return err
 }
@@ -580,7 +589,7 @@ func (m *meeseek) run(launch *supervision, prog program.Program, retry int) bool
 		return false
 	}
 
-	m.history.record(newRunRecord(name, retry, result))
+	m.record(newRunRecord(name, retry, result))
 
 	if m.logger != nil {
 		m.logger.Info(
@@ -657,14 +666,14 @@ func (m *meeseek) executeScheduledProgram(launch *supervision, prog program.Prog
 	m.runOneTimeProgram(launch, prog)
 }
 
-// collectProgramStatistics must run without m.mu, because it can wait for the
-// storage. lastRunAt is when this process last completed a run of the program.
+// collectProgramStatistics runs without m.mu, because it reads the program.
+// lastRunAt is when this process last completed a run of the program.
 func (m *meeseek) collectProgramStatistics(
 	prog program.Program,
 	lastRunAt time.Time,
+	summary Summary,
 ) Statistics {
 	programName := prog.Name()
-	summary := m.history.summary(programName)
 
 	stats := Statistics{
 		ProgramName: programName,

@@ -36,7 +36,7 @@ The project uses a Makefile for common development tasks:
 2. **Core Package** (`pkg/meeseeks/`) - Main process manager:
    - `Meeseek` interface - Main orchestrator for multiple programs
    - Supervisions - run each `program.Program`'s initial delay, retries and schedule (ADR-0011)
-   - `Storage` interface and its in-memory default (`storage.go`) keep one run record per completed run (ADR-0030). `history.go` calls the storage from its own goroutine, so programs never wait for it
+   - `Storage` interface and its in-memory default (`storage.go`) keep one run record per completed run (ADR-0030). `records.go` reads a program's stored summary when it is added, and stores each run from the goroutine that ran it, with a timeout
    - Statistics come from the storage and follow the program's name
    - Hot reloading with graceful shutdowns
 
