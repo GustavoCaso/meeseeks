@@ -49,8 +49,12 @@ func (s *Server) openStorage(ctx context.Context) (meeseeks.Storage, func() erro
 		"fix",
 		"run `meeseeks exit`, move the file aside, then start meeseeks again",
 	)
-	// nil lets the manager use its default. The limits are meant for a file.
-	return nil, keepOpen
+	// The configured limits are meant for a file, so memory gets its own defaults.
+	fallback, _ := config.StorageConfig{Type: config.StorageMemory}.Settings()
+	return meeseeks.NewMemoryStorage(meeseeks.Limits{
+		MaxAge:               fallback.MaxAge,
+		MaxRecordsPerProgram: fallback.MaxRecordsPerProgram,
+	}), keepOpen
 }
 
 // warnIfStorageChanged reports that a reload leaves the storage as it is.
