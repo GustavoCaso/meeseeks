@@ -1,15 +1,16 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
+
+	"github.com/GustavoCaso/meeseeks/internal/api"
+	"github.com/GustavoCaso/meeseeks/internal/instancelock"
 
 	"github.com/GustavoCaso/meeseeks/internal/logger"
 	"github.com/GustavoCaso/meeseeks/pkg/meeseeks"
@@ -21,14 +22,6 @@ const (
 	quickJob    = "programs:\n  - name: job\n    command: echo\n"
 	longJob     = "programs:\n  - name: job\n    command: sleep\n    args: [\"30\"]\n"
 )
-
-func openSQLite(
-	ctx context.Context,
-	path string,
-	limits meeseeks.Limits,
-) (DatabaseStorage, error) {
-	return sqlite.Open(ctx, path, limits)
-}
 
 // captureLog returns a logger and a function that reads what it logged. The
 // test must not be parallel, because the logger picks up the standard streams.
@@ -70,13 +63,14 @@ func startStorageServer(
 	t *testing.T,
 	dir, content string,
 	log *logger.Logger,
-	open DatabaseOpener,
 ) *Server {
 	t.Helper()
 
 	s, err := New(
-		filepath.Join(dir, "meeseeks.sock"), writeConfig(t, dir, content), log, 2*time.Second,
-		Database(open),
+		filepath.Join(dir, "meeseeks.sock"),
+		writeConfig(t, dir, content),
+		log,
+		2*time.Second,
 	)
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
@@ -95,7 +89,7 @@ func waitForJob(t *testing.T, s *Server, done func(meeseeks.Statistics) bool) {
 	var stats meeseeks.Statistics
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		resp, err := NewClient(s.sockPath).Statistics(t.Context(), "job")
+		resp, err := api.NewClient(s.sockPath).Statistics(t.Context(), "job")
 		if err != nil || !resp.Success {
 			t.Fatalf("Statistics() = %+v, %v", resp, err)
 		}
@@ -118,7 +112,7 @@ func waitForJob(t *testing.T, s *Server, done func(meeseeks.Statistics) bool) {
 func TestServer_SQLiteKeepsStatisticsAcrossRestarts(t *testing.T) {
 	dir := shortTempDir(t)
 
-	first := startStorageServer(t, dir, quickJob+sqliteBlock, logger.New(), openSQLite)
+	first := startStorageServer(t, dir, quickJob+sqliteBlock, logger.New())
 	waitForJob(t, first, func(s meeseeks.Statistics) bool { return s.Successful == 1 })
 	if err := first.Stop(); err != nil {
 		t.Fatalf("Stop() error = %v", err)
@@ -128,7 +122,7 @@ func TestServer_SQLiteKeepsStatisticsAcrossRestarts(t *testing.T) {
 	}
 
 	delayed := quickJob + "    initial_delay: 1h\n" + sqliteBlock
-	second := startStorageServer(t, dir, delayed, logger.New(), openSQLite)
+	second := startStorageServer(t, dir, delayed, logger.New())
 	waitForJob(t, second, func(s meeseeks.Statistics) bool {
 		return s.Successful == 1 && s.Metrics.LastExit != nil && s.State == "not started"
 	})
@@ -143,7 +137,7 @@ func TestServer_RunsProgramsWithoutItsDatabase(t *testing.T) {
 	}
 
 	log, logged := captureLog(t)
-	s := startStorageServer(t, dir, quickJob+sqliteBlock, log, openSQLite)
+	s := startStorageServer(t, dir, quickJob+sqliteBlock, log)
 	waitForJob(t, s, func(s meeseeks.Statistics) bool { return s.Successful == 1 })
 
 	output := logged()
@@ -161,70 +155,35 @@ func TestServer_RunsProgramsWithoutItsDatabase(t *testing.T) {
 	}
 }
 
-// fakeDatabase notes the order in which the server uses it.
-type fakeDatabase struct {
-	*meeseeks.MemoryStorage
-
-	lockPath string
-	mu       sync.Mutex
-	events   []string
-}
-
-func (d *fakeDatabase) note(event string) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.events = append(d.events, event)
-}
-
-// noteWithLock adds whether another daemon could take the instance lock.
-func (d *fakeDatabase) noteWithLock(event string) {
-	lock, err := acquireInstanceLock(d.lockPath)
-	if err == nil {
-		_ = lock.release()
-		event += " without the lock"
-	}
-	d.note(event)
-}
-
-func (d *fakeDatabase) Record(ctx context.Context, record meeseeks.RunRecord) error {
-	if record.Interrupted {
-		d.note("record")
-	}
-	return d.MemoryStorage.Record(ctx, record)
-}
-
-func (d *fakeDatabase) Close() error {
-	d.noteWithLock("close")
-	return nil
-}
-
-func TestServer_UsesTheDatabaseOnlyWhileItHoldsTheLock(t *testing.T) {
+func TestServer_RecordsTheLastRunBeforeClosingTheDatabase(t *testing.T) {
 	dir := shortTempDir(t)
-	database := &fakeDatabase{
-		MemoryStorage: meeseeks.NewMemoryStorage(meeseeks.Limits{}),
-		lockPath:      instanceLockPath(filepath.Join(dir, "meeseeks.sock")),
-	}
-	open := func(context.Context, string, meeseeks.Limits) (DatabaseStorage, error) {
-		database.noteWithLock("open")
-		return database, nil
-	}
-
-	first := startStorageServer(t, dir, longJob+sqliteBlock, logger.New(), open)
+	first := startStorageServer(t, dir, longJob+sqliteBlock, logger.New())
 	waitForJob(t, first, func(s meeseeks.Statistics) bool { return s.Metrics.Process != nil })
 
-	second, err := New(first.sockPath, first.configPath, logger.New(), time.Second, Database(open))
+	// The instance lock keeps a second daemon away from the database.
+	second, err := New(first.sockPath, first.configPath, logger.New(), time.Second)
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
-	if err = second.Start(t.Context()); !errors.Is(err, ErrAlreadyRunning) {
-		t.Fatalf("second Start() error = %v, want %v", err, ErrAlreadyRunning)
+	if err = second.Start(t.Context()); !errors.Is(err, instancelock.ErrAlreadyRunning) {
+		t.Fatalf("second Start() error = %v, want %v", err, instancelock.ErrAlreadyRunning)
 	}
 
 	if err = first.Stop(); err != nil {
 		t.Fatalf("Stop() error = %v", err)
 	}
-	if got := strings.Join(database.events, ", "); got != "open, record, close" {
-		t.Fatalf("database events = %q, want %q", got, "open, record, close")
+
+	db, err := sqlite.Open(t.Context(), filepath.Join(dir, "meeseeks.db"), meeseeks.Limits{})
+	if err != nil {
+		t.Fatalf("sqlite.Open() error = %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	records, err := db.Records(t.Context(), "job", time.Time{})
+	if err != nil {
+		t.Fatalf("Records() error = %v", err)
+	}
+	if len(records) != 1 || !records[0].Interrupted {
+		t.Fatalf("records after Stop = %+v, want the run Stop interrupted", records)
 	}
 }
 
@@ -233,12 +192,12 @@ func TestServer_ReloadWarnsThatStorageNeedsARestart(t *testing.T) {
 
 	dir := shortTempDir(t)
 	log, logged := captureLog(t)
-	s := startStorageServer(t, dir, quickJob, log, openSQLite)
+	s := startStorageServer(t, dir, quickJob, log)
 
 	reload := func(content string) {
 		t.Helper()
 		writeConfig(t, dir, content)
-		resp, err := NewClient(s.sockPath).Reload(t.Context(), "1s")
+		resp, err := api.NewClient(s.sockPath).Reload(t.Context(), "1s")
 		if err != nil || !resp.Success {
 			t.Fatalf("Reload() = %+v, %v", resp, err)
 		}

@@ -13,8 +13,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/GustavoCaso/meeseeks/internal/api"
 	"github.com/GustavoCaso/meeseeks/internal/format"
-	"github.com/GustavoCaso/meeseeks/internal/server"
 	"github.com/GustavoCaso/meeseeks/internal/tui/messages"
 	"github.com/GustavoCaso/meeseeks/internal/tui/styles"
 	"github.com/GustavoCaso/meeseeks/pkg/meeseeks"
@@ -152,7 +152,7 @@ func newLogsKeyMap() logsKeyMap {
 
 // Programs displays detailed program info with management controls.
 type Programs struct {
-	client     *server.Client
+	client     *api.Client
 	programs   []string
 	selected   int
 	statistics map[string]meeseeks.Statistics
@@ -180,7 +180,7 @@ type Programs struct {
 }
 
 // NewPrograms creates a new Programs tab.
-func NewPrograms(client *server.Client) Tab {
+func NewPrograms(client *api.Client) Tab {
 	return &Programs{
 		client:     client,
 		statistics: make(map[string]meeseeks.Statistics),

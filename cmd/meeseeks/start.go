@@ -12,8 +12,6 @@ import (
 
 	"github.com/GustavoCaso/meeseeks/internal/logger"
 	"github.com/GustavoCaso/meeseeks/internal/server"
-	"github.com/GustavoCaso/meeseeks/pkg/meeseeks"
-	"github.com/GustavoCaso/meeseeks/pkg/storage/sqlite"
 )
 
 const (
@@ -196,7 +194,7 @@ func startServer(
 	sockPath string,
 	timeout time.Duration,
 ) (*server.Server, error) {
-	s, err := server.New(sockPath, configPath, logger, timeout, server.Database(openDatabase))
+	s, err := server.New(sockPath, configPath, logger, timeout)
 	if err != nil {
 		return nil, err
 	}
@@ -206,12 +204,4 @@ func startServer(
 	}
 
 	return s, nil
-}
-
-func openDatabase(
-	ctx context.Context,
-	path string,
-	limits meeseeks.Limits,
-) (server.DatabaseStorage, error) {
-	return sqlite.Open(ctx, path, limits)
 }

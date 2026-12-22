@@ -10,6 +10,7 @@ import (
 
 	"github.com/GustavoCaso/meeseeks/internal/storagetest"
 	"github.com/GustavoCaso/meeseeks/pkg/meeseeks"
+	"github.com/GustavoCaso/meeseeks/pkg/program"
 )
 
 // openForTest closes the storage before the test's directory is removed, which
@@ -43,12 +44,25 @@ func TestOpen_KeepsRecordsAndAppliesNewLimits(t *testing.T) {
 	path := filepath.Join(dir, "meeseeks.db")
 
 	first := openForTest(t, path, meeseeks.Limits{})
+	exitCode := 0
+	store := func(programName string, startedAt time.Time) {
+		t.Helper()
+		record := meeseeks.RunRecord{
+			ProgramName: programName,
+			StartedAt:   startedAt.Round(0),
+			Duration:    time.Second,
+			State:       program.StateFinished,
+			ExitCode:    &exitCode,
+		}
+		if err := first.Record(t.Context(), record); err != nil {
+			t.Fatalf("Record() error = %v", err)
+		}
+	}
 	base := time.Now().Add(-time.Hour)
 	for minute := range 3 {
-		storagetest.Store(
-			t, first, storagetest.Record("job", base.Add(time.Duration(minute)*time.Minute)))
+		store("job", base.Add(time.Duration(minute)*time.Minute))
 	}
-	storagetest.Store(t, first, storagetest.Record("old", base.Add(-24*time.Hour)))
+	store("old", base.Add(-24*time.Hour))
 	if err := first.Close(); err != nil {
 		t.Fatalf("Close() error = %v", err)
 	}

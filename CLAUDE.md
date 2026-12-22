@@ -48,7 +48,7 @@ The project uses a Makefile for common development tasks:
    - Graceful shutdown with SIGTERM/SIGKILL fallback
 
 4. **SQLite storage** (`pkg/storage/sqlite/`) - Public `Storage` that survives restarts:
-   - Only `cmd/meeseeks` may import it. `internal/server` gets it through `server.Database`, because the desktop app imports that package and must not link the driver
+   - Only `internal/server` imports it. The desktop app must not link the driver, so it and other clients import `internal/api`, never `internal/server`
    - Raise `layoutVersion` and add a migration with the first layout change (ADR-0023)
 
 5. **Logger Package** (`pkg/logger/`) - Public logging interface:
@@ -58,7 +58,9 @@ The project uses a Makefile for common development tasks:
 
 6. **Internal Components**:
    - `internal/config/` - YAML/JSON configuration parsing
-   - `internal/server/` - Unix socket daemon server/client
+   - `internal/server/` - Unix socket daemon server
+   - `internal/api/` - Unix socket client for the daemon, used by the CLI, TUI and desktop app
+   - `internal/instancelock/` - The kernel-held lock that keeps one daemon per config directory (ADR-0013)
    - `internal/login/` - Platform-specific start-at-login: launchd on macOS, systemd on Linux, Task Scheduler on Windows (ADR-0018)
    - `internal/logger/` - Internal logging infrastructure
    - `internal/format/` - Rendering of metrics shared by `status` and the TUI
@@ -153,7 +155,7 @@ Rules learned from review. Apply them to any code that tracks processes or draws
 - `pkg/meeseeks/storage.go` - Run records and the public storage interface
 - `internal/config/config.go` - Configuration structure and validation
 - `internal/server/server.go` - Daemon mode Unix socket server
-- `internal/server/client.go` - Unix socket client for daemon communication
+- `internal/api/client.go` - Unix socket client for daemon communication
 
 ## Agent skills
 

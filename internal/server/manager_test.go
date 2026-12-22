@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GustavoCaso/meeseeks/internal/api"
+
 	"github.com/GustavoCaso/meeseeks/internal/logger"
 )
 
@@ -47,7 +49,7 @@ func TestServer_RequestsBeforeStartAreRefused(t *testing.T) {
 		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
 		s.server.Handler.ServeHTTP(recorder, request)
 
-		var resp Response
+		var resp api.Response
 		if err := json.Unmarshal(recorder.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("%s: decode %q: %v", path, recorder.Body.String(), err)
 		}
@@ -59,11 +61,11 @@ func TestServer_RequestsBeforeStartAreRefused(t *testing.T) {
 
 func TestServer_StartAfterStopUsesTheReloadedConfig(t *testing.T) {
 	dir := shortTempDir(t)
-	s := startStorageServer(t, dir, quickJob, logger.New(), openSQLite)
+	s := startStorageServer(t, dir, quickJob, logger.New())
 
 	other := "programs:\n  - name: other\n    command: echo\n"
 	writeConfig(t, dir, other)
-	resp, err := NewClient(s.sockPath).Reload(t.Context(), "1s")
+	resp, err := api.NewClient(s.sockPath).Reload(t.Context(), "1s")
 	if err != nil || !resp.Success {
 		t.Fatalf("Reload() = %+v, %v", resp, err)
 	}

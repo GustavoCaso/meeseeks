@@ -14,21 +14,21 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/GustavoCaso/meeseeks/internal/api"
+	"github.com/GustavoCaso/meeseeks/internal/instancelock"
+
 	"github.com/GustavoCaso/meeseeks/internal/config"
 	"github.com/GustavoCaso/meeseeks/internal/logger"
 	"github.com/GustavoCaso/meeseeks/pkg/meeseeks"
 	"github.com/GustavoCaso/meeseeks/pkg/program"
 )
 
-// ErrAlreadyRunning means another daemon owns this socket path.
-var ErrAlreadyRunning = errors.New("meeseeks is already running")
-
 type Server struct {
 	meeseeks meeseeks.Meeseek
 	// managerReady is set once meeseeks is, so requests and Wait can tell without the lock.
 	managerReady atomic.Bool
 	server       *http.Server
-	lock         *instanceLock
+	lock         *instancelock.Lock
 	sockPath     string
 	configPath   string
 	mu           sync.RWMutex
@@ -41,15 +41,11 @@ type Server struct {
 
 	processes *processRegistry
 
-	storage      config.StorageSettings // As of the last time the config was read.
-	openDatabase DatabaseOpener
+	// cfg is the config as last read: by New, then by each successful reload, so
+	// a start after a stop sees the reloads in between.
+	cfg          atomic.Pointer[config.Config]
+	storage      config.StorageSettings // As of the last start.
 	closeStorage func() error
-}
-
-type Response struct {
-	Success bool   `json:"success"`
-	Data    any    `json:"data,omitempty"`
-	Error   string `json:"error,omitempty"`
 }
 
 func New(
@@ -57,7 +53,6 @@ func New(
 	configPath string,
 	logger *logger.Logger,
 	timeout time.Duration,
-	opts ...Option,
 ) (*Server, error) {
 	s := &Server{
 		sockPath:   sockPath,
@@ -70,14 +65,11 @@ func New(
 		processes: newProcessRegistry(sockPath+".processes", logger),
 	}
 
-	for _, opt := range opts {
-		opt(s)
+	cfg, err := config.LoadConfig(configPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load config: %w", err)
 	}
-
-	// Only checks the config. Start reads it again, so it never starts a stale one.
-	if _, _, err := s.loadConfig(); err != nil {
-		return nil, err
-	}
+	s.cfg.Store(cfg)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/statistics", s.needsManager(s.handleStatistics))
@@ -113,33 +105,33 @@ func (s *Server) Start(ctx context.Context) error {
 
 	// The lock must be held before touching the socket, which may belong to a
 	// running daemon until the lock proves otherwise.
-	lock, err := acquireInstanceLock(instanceLockPath(s.sockPath))
+	lock, err := instancelock.Acquire(instancelock.Path(s.sockPath))
 	if err != nil {
 		return err
 	}
 
 	// Programs from a crashed daemon must be gone before new copies start.
 	if err = s.processes.stopOrphans(); err != nil {
-		_ = lock.release()
+		_ = lock.Release()
 		return err
 	}
 
 	if err = os.RemoveAll(s.sockPath); err != nil {
-		_ = lock.release()
+		_ = lock.Release()
 		return fmt.Errorf("failed to remove existing socket: %w", err)
 	}
 
 	listenConfig := net.ListenConfig{}
 	listener, err := listenConfig.Listen(ctx, "unix", s.sockPath)
 	if err != nil {
-		_ = lock.release()
+		_ = lock.Release()
 		return fmt.Errorf("failed to create socket: %w", err)
 	}
 
 	// The lock also keeps other daemons away from the run record database.
 	if err = s.createManager(ctx); err != nil {
 		_ = listener.Close()
-		_ = lock.release()
+		_ = lock.Release()
 		return err
 	}
 
@@ -157,10 +149,15 @@ func (s *Server) Start(ctx context.Context) error {
 	return nil
 }
 
-// createManager reads the config, opens the storage and adds the programs, so
-// a start after a stop sees the reloads in between.
+// createManager opens the storage and adds the programs of the config as last
+// read.
 func (s *Server) createManager(ctx context.Context) error {
-	programs, settings, err := s.loadConfig()
+	cfg := s.cfg.Load()
+	programs, err := s.createPrograms(cfg)
+	if err != nil {
+		return err
+	}
+	settings, err := cfg.Storage.Settings()
 	if err != nil {
 		return err
 	}
@@ -207,7 +204,7 @@ func (s *Server) Stop() error {
 	errs = append(errs, s.closeStorage())
 
 	// Released last, so a new daemon cannot start while programs are stopping.
-	errs = append(errs, s.lock.release())
+	errs = append(errs, s.lock.Release())
 	s.lock = nil
 
 	return errors.Join(errs...)
@@ -228,7 +225,7 @@ func (s *Server) needsManager(handler http.HandlerFunc) http.HandlerFunc {
 		// Not the lock, which Stop holds while it waits for requests to end.
 		if !s.managerReady.Load() {
 			w.Header().Set("Content-Type", "application/json")
-			handleResponse(w, Response{Success: false, Error: "meeseeks has not started"})
+			handleResponse(w, api.Response{Success: false, Error: "meeseeks has not started"})
 			return
 		}
 		handler(w, r)
@@ -241,29 +238,23 @@ func (s *Server) ShutdownRequested() <-chan struct{} {
 	return s.shutdownRequested
 }
 
-// loadConfig reads the config file and creates its programs.
-func (s *Server) loadConfig() ([]program.Program, config.StorageSettings, error) {
-	cfg, err := config.LoadConfig(s.configPath)
-	if err != nil {
-		return nil, config.StorageSettings{}, fmt.Errorf("failed to load config: %w", err)
-	}
-
+// createPrograms creates the programs of a config that LoadConfig validated.
+func (s *Server) createPrograms(cfg *config.Config) ([]program.Program, error) {
 	programs := make([]program.Program, 0, len(cfg.Programs))
 	for _, programConfig := range cfg.Programs {
-		prog, programErr := createProgramFromConfig(
+		prog, err := createProgramFromConfig(
 			programConfig,
 			s.logger,
 			program.Tracker(s.processes),
 		)
-		if programErr != nil {
-			return nil, config.StorageSettings{}, programErr
+		if err != nil {
+			return nil, fmt.Errorf(
+				"failed to create program from configuration %s: %w", programConfig.Name, err)
 		}
 
 		programs = append(programs, prog)
 	}
-
-	settings, err := cfg.Storage.Settings()
-	return programs, settings, err
+	return programs, nil
 }
 
 func (s *Server) handleStatistics(w http.ResponseWriter, r *http.Request) {
@@ -279,16 +270,16 @@ func (s *Server) handleStatistics(w http.ResponseWriter, r *http.Request) {
 		for name, stat := range stats {
 			stats[name] = withLogs(stat, !withoutLogs)
 		}
-		handleResponse(w, Response{Success: true, Data: stats})
+		handleResponse(w, api.Response{Success: true, Data: stats})
 		return
 	}
 
 	stats, err := s.meeseeks.Statistic(programName)
 	if err != nil {
-		handleResponse(w, Response{Success: false, Error: err.Error()})
+		handleResponse(w, api.Response{Success: false, Error: err.Error()})
 		return
 	}
-	handleResponse(w, Response{Success: true, Data: withLogs(stats, !withoutLogs)})
+	handleResponse(w, api.Response{Success: true, Data: withLogs(stats, !withoutLogs)})
 }
 
 // withLogs returns stat, without its stdout and stderr unless include is set.
@@ -307,7 +298,7 @@ func (s *Server) handleFollowLogs(w http.ResponseWriter, r *http.Request) {
 	if programName == "" {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
-		resp := Response{Success: false, Error: "program name required"}
+		resp := api.Response{Success: false, Error: "program name required"}
 		handleResponse(w, resp)
 		return
 	}
@@ -318,7 +309,7 @@ func (s *Server) handleFollowLogs(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
-		resp := Response{Success: false, Error: err.Error()}
+		resp := api.Response{Success: false, Error: err.Error()}
 		handleResponse(w, resp)
 		return
 	}
@@ -329,7 +320,7 @@ func (s *Server) handleFollowLogs(w http.ResponseWriter, r *http.Request) {
 	if subscribeError != nil {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
-		resp := Response{Success: false, Error: subscribeError.Error()}
+		resp := api.Response{Success: false, Error: subscribeError.Error()}
 		handleResponse(w, resp)
 		return
 	}
@@ -378,19 +369,19 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 
 	programName := r.URL.Query().Get("program")
 	if programName == "" {
-		resp := Response{Success: false, Error: "program name required"}
+		resp := api.Response{Success: false, Error: "program name required"}
 		handleResponse(w, resp)
 		return
 	}
 
 	stats, err := s.meeseeks.Statistic(programName)
 	if err != nil {
-		resp := Response{Success: false, Error: "program not found"}
+		resp := api.Response{Success: false, Error: "program not found"}
 		handleResponse(w, resp)
 		return
 	}
 
-	resp := Response{Success: true, Data: map[string]any{
+	resp := api.Response{Success: true, Data: map[string]any{
 		"stdout": stats.Stdout,
 		"stderr": stats.Stderr,
 	}}
@@ -403,14 +394,14 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 	programName := r.URL.Query().Get("program")
 	timeoutString := r.URL.Query().Get("timeout")
 	if programName == "" {
-		resp := Response{Success: false, Error: "program name required"}
+		resp := api.Response{Success: false, Error: "program name required"}
 		handleResponse(w, resp)
 		return
 	}
 
 	duration, err := time.ParseDuration(timeoutString)
 	if err != nil {
-		resp := Response{
+		resp := api.Response{
 			Success: false,
 			Error:   fmt.Sprintf("error parsing timeout %s. %s", timeoutString, err.Error()),
 		}
@@ -423,11 +414,11 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 
 	err = s.meeseeks.Stop(programName, duration)
 	if err != nil {
-		resp := Response{Success: false, Error: err.Error()}
+		resp := api.Response{Success: false, Error: err.Error()}
 		handleResponse(w, resp)
 		return
 	}
-	resp := Response{Success: true, Data: fmt.Sprintf("%s stopped", programName)}
+	resp := api.Response{Success: true, Data: fmt.Sprintf("%s stopped", programName)}
 	handleResponse(w, resp)
 }
 
@@ -438,7 +429,7 @@ func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
 
 	duration, err := time.ParseDuration(timeoutString)
 	if err != nil {
-		resp := Response{
+		resp := api.Response{
 			Success: false,
 			Error:   fmt.Sprintf("error parsing timeout %s. %s", timeoutString, err.Error()),
 		}
@@ -448,7 +439,7 @@ func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
 
 	cfg, err := config.LoadConfig(s.configPath)
 	if err != nil {
-		resp := Response{
+		resp := api.Response{
 			Success: false,
 			Error:   fmt.Sprintf("failed to load config: %s", err.Error()),
 		}
@@ -456,37 +447,20 @@ func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	programs := []program.Program{}
-
-	for _, programConfig := range cfg.Programs {
-		prog, programErr := createProgramFromConfig(
-			programConfig,
-			s.logger,
-			program.Tracker(s.processes),
-		)
-		if programErr != nil {
-			resp := Response{
-				Success: false,
-				Error: fmt.Sprintf(
-					"failed to create program from configuration %s: %s",
-					programConfig.Name,
-					programErr.Error(),
-				),
-			}
-			handleResponse(w, resp)
-			return
-		}
-
-		programs = append(programs, prog)
+	programs, err := s.createPrograms(cfg)
+	if err != nil {
+		handleResponse(w, api.Response{Success: false, Error: err.Error()})
+		return
 	}
 
 	s.warnIfStorageChanged(cfg)
+	s.cfg.Store(cfg)
 
 	// Reloading can outlast the server's write timeout while kill_grace runs.
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 
 	s.meeseeks.Reload(context.Background(), programs, duration)
-	resp := Response{Success: true, Data: "meeseek configuration reloaded!"}
+	resp := api.Response{Success: true, Data: "meeseek configuration reloaded!"}
 	handleResponse(w, resp)
 }
 
@@ -495,7 +469,7 @@ func (s *Server) handleRunProgram(w http.ResponseWriter, r *http.Request) {
 
 	programName := r.URL.Query().Get("program")
 	if programName == "" {
-		resp := Response{Success: false, Error: "program name required"}
+		resp := api.Response{Success: false, Error: "program name required"}
 		handleResponse(w, resp)
 		return
 	}
@@ -504,7 +478,7 @@ func (s *Server) handleRunProgram(w http.ResponseWriter, r *http.Request) {
 	async, err := strconv.ParseBool(runAsync)
 
 	if err != nil {
-		resp := Response{Success: false, Error: err.Error()}
+		resp := api.Response{Success: false, Error: err.Error()}
 		handleResponse(w, resp)
 		return
 	}
@@ -519,7 +493,7 @@ func (s *Server) handleRunProgram(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if runErr != nil {
-		resp := Response{
+		resp := api.Response{
 			Success: false,
 			Error:   fmt.Sprintf("error executing program '%s'. %s", programName, runErr.Error()),
 		}
@@ -527,20 +501,20 @@ func (s *Server) handleRunProgram(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp := Response{Success: true}
+	resp := api.Response{Success: true}
 	handleResponse(w, resp)
 }
 
 func (s *Server) handleShutdown(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	handleResponse(w, Response{Success: true, Data: "meeseeks stopping"})
+	handleResponse(w, api.Response{Success: true, Data: "meeseeks stopping"})
 	s.shutdownOnce.Do(func() { close(s.shutdownRequested) })
 }
 
-func handleResponse(w http.ResponseWriter, resp Response) {
+func handleResponse(w http.ResponseWriter, resp api.Response) {
 	err := json.NewEncoder(w).Encode(resp)
 	if err != nil {
-		resp = Response{Success: false, Error: err.Error()}
+		resp = api.Response{Success: false, Error: err.Error()}
 		nestedError := json.NewEncoder(w).Encode(resp)
 		if nestedError != nil {
 			w.WriteHeader(http.StatusInternalServerError)

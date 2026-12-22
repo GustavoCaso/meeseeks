@@ -18,7 +18,7 @@ func Run(t *testing.T, open func(*testing.T, meeseeks.Limits) meeseeks.Storage) 
 
 	t.Run("returns every field of a record", func(t *testing.T) {
 		storage := open(t, meeseeks.Limits{})
-		want := Record("job", time.Now().Add(-time.Hour))
+		want := successfulRun("job", time.Now().Add(-time.Hour))
 		exitCode := -1
 		want.Retry = 2
 		want.State = program.StateCancelled
@@ -28,7 +28,7 @@ func Run(t *testing.T, open func(*testing.T, meeseeks.Limits) meeseeks.Storage) 
 		want.PeakMemoryBytes = 4096
 		want.PeakProcesses = 5
 		want.PeakThreads = 6
-		Store(t, storage, want)
+		store(t, storage, want)
 
 		records := read(t, storage, "job", time.Time{})
 		if len(records) != 1 {
@@ -45,10 +45,10 @@ func Run(t *testing.T, open func(*testing.T, meeseeks.Limits) meeseeks.Storage) 
 
 	t.Run("keeps a launch without a process apart from exit code 0", func(t *testing.T) {
 		storage := open(t, meeseeks.Limits{})
-		failed := Record("job", time.Now())
+		failed := successfulRun("job", time.Now())
 		failed.State = program.StateError
 		failed.ExitCode = nil
-		Store(t, storage, failed)
+		store(t, storage, failed)
 
 		if got := read(t, storage, "job", time.Time{})[0].ExitCode; got != nil {
 			t.Fatalf("ExitCode = %d, want nil", *got)
@@ -60,9 +60,9 @@ func Run(t *testing.T, open func(*testing.T, meeseeks.Limits) meeseeks.Storage) 
 		base := time.Now().Add(-time.Hour)
 		// Out of order, as when a replaced run ends after its successor.
 		for _, minute := range []int{2, 0, 1} {
-			Store(t, storage, Record("job", base.Add(time.Duration(minute)*time.Minute)))
+			store(t, storage, successfulRun("job", base.Add(time.Duration(minute)*time.Minute)))
 		}
-		Store(t, storage, Record("other", base.Add(time.Minute)))
+		store(t, storage, successfulRun("other", base.Add(time.Minute)))
 
 		records := read(t, storage, "job", base.Add(time.Minute))
 		if len(records) != 2 ||
@@ -89,9 +89,9 @@ func Run(t *testing.T, open func(*testing.T, meeseeks.Limits) meeseeks.Storage) 
 		storage := open(t, meeseeks.Limits{MaxRecordsPerProgram: 2})
 		base := time.Now().Add(-time.Hour)
 		for minute := range 3 {
-			Store(t, storage, Record("job", base.Add(time.Duration(minute)*time.Minute)))
+			store(t, storage, successfulRun("job", base.Add(time.Duration(minute)*time.Minute)))
 		}
-		Store(t, storage, Record("other", base))
+		store(t, storage, successfulRun("other", base))
 
 		records := read(t, storage, "job", time.Time{})
 		if len(records) != 2 || !records[0].StartedAt.Equal(base.Add(time.Minute)) {
@@ -107,10 +107,10 @@ func Run(t *testing.T, open func(*testing.T, meeseeks.Limits) meeseeks.Storage) 
 
 	t.Run("deletes the records of runs that ended before the age limit", func(t *testing.T) {
 		storage := open(t, meeseeks.Limits{MaxAge: time.Hour})
-		expired := Record("job", time.Now().Add(-3*time.Hour))
-		long := Record("server", time.Now().Add(-3*time.Hour))
+		expired := successfulRun("job", time.Now().Add(-3*time.Hour))
+		long := successfulRun("server", time.Now().Add(-3*time.Hour))
 		long.Duration = 3 * time.Hour
-		Store(t, storage, expired, long)
+		store(t, storage, expired, long)
 
 		if records := read(t, storage, "job", time.Time{}); len(records) != 0 {
 			t.Fatalf("records = %+v, want the expired one deleted", records)
@@ -125,13 +125,22 @@ func Run(t *testing.T, open func(*testing.T, meeseeks.Limits) meeseeks.Storage) 
 
 	t.Run("counts totals", func(t *testing.T) {
 		storage := open(t, meeseeks.Limits{})
-		failed, retried, interrupted := Record("job", time.Now()), Record("job", time.Now()),
-			Record("job", time.Now())
+		failed, retried, interrupted := successfulRun(
+			"job",
+			time.Now(),
+		), successfulRun(
+			"job",
+			time.Now(),
+		),
+			successfulRun(
+				"job",
+				time.Now(),
+			)
 		failed.State = program.StateError
 		retried.Retry = 1
 		interrupted.State = program.StateCancelled
 		interrupted.Interrupted = true
-		Store(t, storage, failed, retried, interrupted)
+		store(t, storage, failed, retried, interrupted)
 
 		want := meeseeks.Totals{Successful: 1, Failed: 1, Retries: 1}
 		if got := summary(t, storage).Totals; got != want {
@@ -140,8 +149,8 @@ func Run(t *testing.T, open func(*testing.T, meeseeks.Limits) meeseeks.Storage) 
 	})
 }
 
-// Record returns the record of a successful run that took one second.
-func Record(programName string, startedAt time.Time) meeseeks.RunRecord {
+// successfulRun returns the record of a successful run that took one second.
+func successfulRun(programName string, startedAt time.Time) meeseeks.RunRecord {
 	exitCode := 0
 	return meeseeks.RunRecord{
 		ProgramName: programName,
@@ -152,8 +161,8 @@ func Record(programName string, startedAt time.Time) meeseeks.RunRecord {
 	}
 }
 
-// Store records runs and fails the test on an error.
-func Store(t *testing.T, storage meeseeks.Storage, records ...meeseeks.RunRecord) {
+// store records runs and fails the test on an error.
+func store(t *testing.T, storage meeseeks.Storage, records ...meeseeks.RunRecord) {
 	t.Helper()
 	for _, record := range records {
 		if err := storage.Record(t.Context(), record); err != nil {

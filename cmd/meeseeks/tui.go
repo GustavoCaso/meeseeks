@@ -8,8 +8,8 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/GustavoCaso/meeseeks/internal/api"
 	"github.com/GustavoCaso/meeseeks/internal/logger"
-	"github.com/GustavoCaso/meeseeks/internal/server"
 	"github.com/GustavoCaso/meeseeks/internal/tui"
 	"github.com/GustavoCaso/meeseeks/internal/tui/tab"
 )
@@ -34,7 +34,7 @@ func tuiCommand(args []string, _ *logger.Logger) error {
 	}
 
 	// Create client
-	client := server.NewClient(socketPath)
+	client := api.NewClient(socketPath)
 
 	// Create tabs
 	tabList := []tab.Tab{

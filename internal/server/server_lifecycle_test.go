@@ -11,6 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GustavoCaso/meeseeks/internal/api"
+	"github.com/GustavoCaso/meeseeks/internal/instancelock"
+
 	"github.com/GustavoCaso/meeseeks/internal/logger"
 	"github.com/GustavoCaso/meeseeks/pkg/program"
 )
@@ -89,11 +92,11 @@ func TestServer_SecondInstanceDoesNotTakeOverRunningDaemon(t *testing.T) {
 
 	second, _ := newRecordingServer(t, dir)
 	err := second.Start(t.Context())
-	if !errors.Is(err, ErrAlreadyRunning) {
-		t.Fatalf("second Start() error = %v, want %v", err, ErrAlreadyRunning)
+	if !errors.Is(err, instancelock.ErrAlreadyRunning) {
+		t.Fatalf("second Start() error = %v, want %v", err, instancelock.ErrAlreadyRunning)
 	}
 
-	resp, err := NewClient(first.sockPath).Statistics(t.Context(), "job")
+	resp, err := api.NewClient(first.sockPath).Statistics(t.Context(), "job")
 	if err != nil {
 		t.Fatalf("first daemon unreachable after second start: %v", err)
 	}
@@ -158,7 +161,7 @@ func TestServer_SynchronousRunOutlastsHTTPTimeouts(t *testing.T) {
     initial_delay: 1h
 `)
 
-	resp, err := NewClient(s.sockPath).RunProgram(t.Context(), "slow", false)
+	resp, err := api.NewClient(s.sockPath).RunProgram(t.Context(), "slow", false)
 	if err != nil {
 		t.Fatalf("RunProgram() error = %v", err)
 	}
@@ -192,11 +195,11 @@ func TestServer_StartAbortsWhenOrphanCannotBeStopped(t *testing.T) {
 	}
 
 	// The lock is released, so a later start can retry.
-	lock, err := acquireInstanceLock(instanceLockPath(s.sockPath))
+	lock, err := instancelock.Acquire(instancelock.Path(s.sockPath))
 	if err != nil {
 		t.Fatalf("instance lock still held after failed start: %v", err)
 	}
-	_ = lock.release()
+	_ = lock.Release()
 }
 
 func TestServer_StartDropsInvalidOrphanRecords(t *testing.T) {
