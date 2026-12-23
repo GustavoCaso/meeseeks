@@ -6,7 +6,8 @@ import (
 	"time"
 
 	"github.com/GustavoCaso/meeseeks/internal/config"
-	"github.com/GustavoCaso/meeseeks/pkg/meeseeks"
+	"github.com/GustavoCaso/meeseeks/pkg/storage"
+	"github.com/GustavoCaso/meeseeks/pkg/storage/memory"
 	"github.com/GustavoCaso/meeseeks/pkg/storage/sqlite"
 )
 
@@ -22,14 +23,14 @@ const databaseOpenTimeout = 30 * time.Second
 // run records must not stop programs, so a database that cannot be opened is
 // replaced by memory until the daemon restarts. Callers must hold the instance
 // lock.
-func (s *Server) openStorage(ctx context.Context) (meeseeks.Storage, func() error) {
+func (s *Server) openStorage(ctx context.Context) (storage.Storage, func() error) {
 	keepOpen := func() error { return nil }
-	limits := meeseeks.Limits{
+	limits := storage.Limits{
 		MaxAge:               s.storage.MaxAge,
 		MaxRecordsPerProgram: s.storage.MaxRecordsPerProgram,
 	}
 	if s.storage.Type == config.StorageMemory {
-		return meeseeks.NewMemoryStorage(limits), keepOpen
+		return memory.New(limits), keepOpen
 	}
 
 	path := filepath.Join(filepath.Dir(s.sockPath), databaseName)
@@ -51,7 +52,7 @@ func (s *Server) openStorage(ctx context.Context) (meeseeks.Storage, func() erro
 	)
 	// The configured limits are meant for a file, so memory gets its own defaults.
 	fallback, _ := config.StorageConfig{Type: config.StorageMemory}.Settings()
-	return meeseeks.NewMemoryStorage(meeseeks.Limits{
+	return memory.New(storage.Limits{
 		MaxAge:               fallback.MaxAge,
 		MaxRecordsPerProgram: fallback.MaxRecordsPerProgram,
 	}), keepOpen

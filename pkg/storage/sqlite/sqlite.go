@@ -17,8 +17,8 @@ import (
 
 	_ "modernc.org/sqlite" // Registers the "sqlite" driver.
 
-	"github.com/GustavoCaso/meeseeks/pkg/meeseeks"
 	"github.com/GustavoCaso/meeseeks/pkg/program"
+	"github.com/GustavoCaso/meeseeks/pkg/storage"
 )
 
 // layoutVersion is stored in the database as its user_version. The first change
@@ -53,17 +53,17 @@ CREATE TABLE totals (
 const recordColumns = `program, retry, started_at, duration, state, exit_code, interrupted,
 	cpu_time, peak_memory_bytes, peak_processes, peak_threads`
 
-// Storage is a meeseeks.Storage backed by one SQLite database file.
+// Storage is a storage.Storage backed by one SQLite database file.
 type Storage struct {
 	db     *sql.DB
 	path   string
-	limits meeseeks.Limits
+	limits storage.Limits
 }
 
 // Open opens the database at path, creating it if it does not exist, and deletes
 // the records that limits no longer allow. The directory must exist. Only one
 // process may use a database at a time. Close the storage after its last use.
-func Open(ctx context.Context, path string, limits meeseeks.Limits) (*Storage, error) {
+func Open(ctx context.Context, path string, limits storage.Limits) (*Storage, error) {
 	path, err := filepath.Abs(path)
 	if err != nil {
 		return nil, fmt.Errorf("resolve database path: %w", err)
@@ -145,8 +145,8 @@ func (s *Storage) prepare(ctx context.Context) error {
 	})
 }
 
-// Store implements meeseeks.Storage.
-func (s *Storage) Store(ctx context.Context, record meeseeks.RunRecord) error {
+// Store implements storage.Storage.
+func (s *Storage) Store(ctx context.Context, record storage.RunRecord) error {
 	err := s.inTransaction(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx,
 			"INSERT INTO run_records ("+recordColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -159,7 +159,7 @@ func (s *Storage) Store(ctx context.Context, record meeseeks.RunRecord) error {
 			return err
 		}
 
-		added := meeseeks.Totals{}.Add(record)
+		added := storage.Totals{}.Add(record)
 		_, err = tx.ExecContext(ctx, `
 			INSERT INTO totals (program, successful, failed, retries) VALUES (?, ?, ?, ?)
 			ON CONFLICT (program) DO UPDATE SET
@@ -232,12 +232,12 @@ func (s *Storage) deleteExcessOf(ctx context.Context, tx *sql.Tx, programName st
 	return nil
 }
 
-// RecordsSince implements meeseeks.Storage.
+// RecordsSince implements storage.Storage.
 func (s *Storage) RecordsSince(
 	ctx context.Context,
 	programName string,
 	since time.Time,
-) ([]meeseeks.RunRecord, error) {
+) ([]storage.RunRecord, error) {
 	// The zero time is out of range for UnixNano.
 	from := int64(math.MinInt64)
 	if !since.IsZero() {
@@ -253,22 +253,22 @@ func (s *Storage) RecordsSince(
 	return records, nil
 }
 
-// Summary implements meeseeks.Storage.
-func (s *Storage) Summary(ctx context.Context, programName string) (meeseeks.Summary, error) {
-	var summary meeseeks.Summary
+// Summary implements storage.Storage.
+func (s *Storage) Summary(ctx context.Context, programName string) (storage.Summary, error) {
+	var summary storage.Summary
 
 	row := s.db.QueryRowContext(ctx,
 		"SELECT successful, failed, retries FROM totals WHERE program = ?", programName)
 	err := row.Scan(&summary.Totals.Successful, &summary.Totals.Failed, &summary.Totals.Retries)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return meeseeks.Summary{}, fmt.Errorf("read totals from %s: %w", s.path, err)
+		return storage.Summary{}, fmt.Errorf("read totals from %s: %w", s.path, err)
 	}
 
 	records, err := s.query(ctx,
 		"SELECT "+recordColumns+" FROM run_records WHERE program = ? "+
 			"ORDER BY started_at DESC, id DESC LIMIT 1", programName)
 	if err != nil {
-		return meeseeks.Summary{}, fmt.Errorf("read last run record from %s: %w", s.path, err)
+		return storage.Summary{}, fmt.Errorf("read last run record from %s: %w", s.path, err)
 	}
 	if len(records) > 0 {
 		summary.Last = &records[0]
@@ -280,16 +280,16 @@ func (s *Storage) query(
 	ctx context.Context,
 	query string,
 	args ...any,
-) ([]meeseeks.RunRecord, error) {
+) ([]storage.RunRecord, error) {
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	records := []meeseeks.RunRecord{}
+	records := []storage.RunRecord{}
 	for rows.Next() {
-		var record meeseeks.RunRecord
+		var record storage.RunRecord
 		var startedAt int64
 		var state string
 		err = rows.Scan(

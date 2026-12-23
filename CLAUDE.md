@@ -65,7 +65,6 @@ The project uses a Makefile for common development tasks:
    - `internal/logger/` - Internal logging infrastructure
    - `internal/format/` - Rendering of metrics shared by `status` and the TUI
    - `internal/tui/` - Terminal UI built with Bubble Tea
-   - `internal/storagetest/` - Rules every `Storage` implementation is tested against
 
 7. **Desktop app** (`gui/`) - Wails v3 macOS app with a plain JS frontend, and a separate Go module (ADR-0024 to ADR-0029):
    - A daemon client over the Unix socket only, like the CLI and TUI

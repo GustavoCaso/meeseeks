@@ -14,6 +14,7 @@ import (
 
 	"github.com/GustavoCaso/meeseeks/internal/logger"
 	"github.com/GustavoCaso/meeseeks/pkg/meeseeks"
+	"github.com/GustavoCaso/meeseeks/pkg/storage"
 	"github.com/GustavoCaso/meeseeks/pkg/storage/sqlite"
 )
 
@@ -173,7 +174,7 @@ func TestServer_RecordsTheLastRunBeforeClosingTheDatabase(t *testing.T) {
 		t.Fatalf("Stop() error = %v", err)
 	}
 
-	db, err := sqlite.Open(t.Context(), filepath.Join(dir, "meeseeks.db"), meeseeks.Limits{})
+	db, err := sqlite.Open(t.Context(), filepath.Join(dir, "meeseeks.db"), storage.Limits{})
 	if err != nil {
 		t.Fatalf("sqlite.Open() error = %v", err)
 	}

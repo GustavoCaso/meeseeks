@@ -8,27 +8,26 @@ import (
 	"testing"
 	"time"
 
-	"github.com/GustavoCaso/meeseeks/internal/storagetest"
-	"github.com/GustavoCaso/meeseeks/pkg/meeseeks"
 	"github.com/GustavoCaso/meeseeks/pkg/program"
+	"github.com/GustavoCaso/meeseeks/pkg/storage"
 )
 
 // openForTest closes the storage before the test's directory is removed, which
 // Windows requires.
-func openForTest(t *testing.T, path string, limits meeseeks.Limits) *Storage {
+func openForTest(t *testing.T, path string, limits storage.Limits) *Storage {
 	t.Helper()
 
-	storage, err := Open(t.Context(), path, limits)
+	db, err := Open(t.Context(), path, limits)
 	if err != nil {
 		t.Fatalf("Open() error = %v", err)
 	}
-	t.Cleanup(func() { _ = storage.Close() })
-	return storage
+	t.Cleanup(func() { _ = db.Close() })
+	return db
 }
 
 func TestStorage(t *testing.T) {
 	t.Parallel()
-	storagetest.Run(t, func(t *testing.T, limits meeseeks.Limits) meeseeks.Storage {
+	storage.AssertStorageLogic(t, func(t *testing.T, limits storage.Limits) storage.Storage {
 		return openForTest(t, filepath.Join(t.TempDir(), "meeseeks.db"), limits)
 	})
 }
@@ -43,11 +42,11 @@ func TestOpen_KeepsRecordsAndAppliesNewLimits(t *testing.T) {
 	}
 	path := filepath.Join(dir, "meeseeks.db")
 
-	first := openForTest(t, path, meeseeks.Limits{})
+	first := openForTest(t, path, storage.Limits{})
 	exitCode := 0
 	store := func(programName string, startedAt time.Time) {
 		t.Helper()
-		record := meeseeks.RunRecord{
+		record := storage.RunRecord{
 			ProgramName: programName,
 			StartedAt:   startedAt.Round(0),
 			Duration:    time.Second,
@@ -70,7 +69,7 @@ func TestOpen_KeepsRecordsAndAppliesNewLimits(t *testing.T) {
 		t.Fatalf("database is not at the given path: %v", err)
 	}
 
-	second := openForTest(t, path, meeseeks.Limits{MaxAge: 2 * time.Hour, MaxRecordsPerProgram: 2})
+	second := openForTest(t, path, storage.Limits{MaxAge: 2 * time.Hour, MaxRecordsPerProgram: 2})
 	for name, want := range map[string]int{"job": 2, "old": 0} {
 		records, err := second.RecordsSince(t.Context(), name, time.Time{})
 		if err != nil {
@@ -113,7 +112,7 @@ func TestOpen_RejectsWhatItDoesNotUnderstand(t *testing.T) {
 		{
 			name: "newer layout",
 			prepare: func(t *testing.T, path string) {
-				_ = openForTest(t, path, meeseeks.Limits{}).Close()
+				_ = openForTest(t, path, storage.Limits{}).Close()
 				execute(t, path, "PRAGMA user_version = 2")
 			},
 			want: "layout version 2 was written by a newer meeseeks",
@@ -153,9 +152,9 @@ func TestOpen_RejectsWhatItDoesNotUnderstand(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "meeseeks.db")
 			tt.prepare(t, path)
 
-			storage, err := Open(t.Context(), path, meeseeks.Limits{})
+			db, err := Open(t.Context(), path, storage.Limits{})
 			if err == nil {
-				_ = storage.Close()
+				_ = db.Close()
 				t.Fatal("Open() succeeded, want an error")
 			}
 			if !strings.Contains(err.Error(), tt.want) || !strings.Contains(err.Error(), path) {

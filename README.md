@@ -236,22 +236,22 @@ func main() {
 
 #### Storing Run Records
 
-A Meeseek writes one run record for each completed run, including each retry and each launch that failed to start. By default it keeps the last 1000 records of each program in memory. To keep them across restarts, use the SQLite storage, which needs no cgo:
+A Meeseek writes one run record for each completed run, including each retry and each launch that failed to start. By default it keeps in memory only what statistics need: each program's totals and last record. To keep every record across restarts, use the SQLite storage, which needs no cgo:
 
 ```go
-storage, err := sqlite.Open(ctx, "meeseeks.db", meeseeks.Limits{
+db, err := sqlite.Open(ctx, "meeseeks.db", storage.Limits{
     MaxAge:               90 * 24 * time.Hour, // 0 means no limit
     MaxRecordsPerProgram: 10000,               // 0 means no limit
 })
 if err != nil {
     return err
 }
-defer storage.Close() // After m.Shutdown has returned
+defer db.Close() // After m.Shutdown has returned
 
-m := meeseeks.New(meeseeks.WithStorage(storage))
+m := meeseeks.New(meeseeks.WithStorage(db))
 ```
 
-The package is `github.com/GustavoCaso/meeseeks/pkg/storage/sqlite`. Its driver is compiled in only if you import it. For another database, implement the `meeseeks.Storage` interface. A slow or failing storage loses run records, but never delays a program.
+The package is `github.com/GustavoCaso/meeseeks/pkg/storage/sqlite`. Its driver is compiled in only if you import it. For another database, implement the `Storage` interface from `github.com/GustavoCaso/meeseeks/pkg/storage`, and test it with `storage.AssertStorageLogic`. A failing storage loses run records, and a slow one delays only the program whose run is being stored, by at most 10 seconds.
 
 #### Program Options
 
