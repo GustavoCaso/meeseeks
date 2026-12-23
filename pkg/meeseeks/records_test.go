@@ -9,14 +9,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GustavoCaso/meeseeks/pkg/storage"
+	"github.com/GustavoCaso/meeseeks/pkg/storage/memory"
+
 	"github.com/GustavoCaso/meeseeks/pkg/program"
 )
 
 // storedRecords returns every record of a program.
-func storedRecords(t *testing.T, storage Storage, name string) []RunRecord {
+func storedRecords(t *testing.T, store storage.Storage, name string) []storage.RunRecord {
 	t.Helper()
 
-	records, err := storage.RecordsSince(t.Context(), name, time.Time{})
+	records, err := store.RecordsSince(t.Context(), name, time.Time{})
 	if err != nil {
 		t.Fatalf("RecordsSince() error = %v", err)
 	}
@@ -40,10 +43,10 @@ func statistic(t *testing.T, m Meeseek, name string) Statistics {
 }
 
 // runToCompletion starts a manager with one program and waits for its runs.
-func runToCompletion(t *testing.T, storage Storage, prog program.Program) Meeseek {
+func runToCompletion(t *testing.T, store storage.Storage, prog program.Program) Meeseek {
 	t.Helper()
 
-	m := New(WithStorage(storage))
+	m := New(WithStorage(store))
 	shutdownOnCleanup(t, m)
 	addProgram(t, m, prog)
 	m.Start(t.Context())
@@ -71,11 +74,11 @@ func TestMeeseek_RecordsEveryRun(t *testing.T) {
 	const thirdTimeLucky = `echo run >> "$1"; [ "$(wc -l < "$1")" -ge 3 ]`
 
 	runs := filepath.Join(t.TempDir(), "runs")
-	storage := NewMemoryStorage(Limits{})
-	m := runToCompletion(t, storage, program.New(
+	store := memory.New(storage.Limits{})
+	m := runToCompletion(t, store, program.New(
 		"job", "sh", program.Args("-c", thirdTimeLucky, "sh", runs), program.RetryCount(5)))
 
-	records := storedRecords(t, storage, "job")
+	records := storedRecords(t, store, "job")
 	if len(records) != 3 {
 		t.Fatalf("got %d records, want 3: %+v", len(records), records)
 	}
@@ -96,10 +99,10 @@ func TestMeeseek_RecordsEveryRun(t *testing.T) {
 func TestMeeseek_RecordsALaunchThatFailedToStart(t *testing.T) {
 	t.Parallel()
 
-	storage := NewMemoryStorage(Limits{})
-	m := runToCompletion(t, storage, program.New("job", "meeseeks-command-that-does-not-exist"))
+	store := memory.New(storage.Limits{})
+	m := runToCompletion(t, store, program.New("job", "meeseeks-command-that-does-not-exist"))
 
-	records := storedRecords(t, storage, "job")
+	records := storedRecords(t, store, "job")
 	if len(records) != 1 || records[0].State != program.StateError || records[0].ExitCode != nil {
 		t.Fatalf("records = %+v, want one error without an exit code", records)
 	}
@@ -147,8 +150,8 @@ func TestMeeseek_InterruptedRunsAreNeitherSuccessNorFailure(t *testing.T) {
 			t.Parallel()
 
 			runs := filepath.Join(t.TempDir(), "runs")
-			storage := NewMemoryStorage(Limits{})
-			m := New(WithStorage(storage))
+			store := memory.New(storage.Limits{})
+			m := New(WithStorage(store))
 			shutdownOnCleanup(t, m)
 			addProgram(t, m, recordingProgram("job", runs, program.RetryCount(3)))
 			m.Start(t.Context())
@@ -160,7 +163,7 @@ func TestMeeseek_InterruptedRunsAreNeitherSuccessNorFailure(t *testing.T) {
 				t.Fatalf("Shutdown() error = %v", err)
 			}
 
-			records := storedRecords(t, storage, "job")
+			records := storedRecords(t, store, "job")
 			if len(records) != 1 || !records[0].Interrupted {
 				t.Fatalf("records = %+v, want one interrupted run", records)
 			}
@@ -176,7 +179,7 @@ func TestMeeseek_InterruptedRunsAreNeitherSuccessNorFailure(t *testing.T) {
 func TestMeeseek_MissedDeadlineIsAFailure(t *testing.T) {
 	t.Parallel()
 
-	m := runToCompletion(t, NewMemoryStorage(Limits{}), program.New(
+	m := runToCompletion(t, memory.New(storage.Limits{}), program.New(
 		"job", "sleep", program.Args("30"), program.Deadline(300*time.Millisecond)))
 	requireCounts(t, statistic(t, m, "job"), 0, 1, 0)
 }
@@ -184,12 +187,12 @@ func TestMeeseek_MissedDeadlineIsAFailure(t *testing.T) {
 func TestMeeseek_StatisticsSurviveARestart(t *testing.T) {
 	t.Parallel()
 
-	storage := NewMemoryStorage(Limits{})
-	first := runToCompletion(t, storage, program.New("job", "sh", program.Args("-c", "exit 4")))
+	store := memory.New(storage.Limits{})
+	first := runToCompletion(t, store, program.New("job", "sh", program.Args("-c", "exit 4")))
 	before := statistic(t, first, "job")
 
 	// The delay keeps the program from running again, and its definition differs.
-	second := New(WithStorage(storage))
+	second := New(WithStorage(store))
 	shutdownOnCleanup(t, second)
 	addProgram(t, second, program.New(
 		"job", "sh", program.Args("-c", "exit 4"),
@@ -216,9 +219,9 @@ func TestMeeseek_StatisticsSurviveARestart(t *testing.T) {
 func TestMeeseek_StorageDoesNotDriveTheSchedule(t *testing.T) {
 	t.Parallel()
 
-	storage := NewMemoryStorage(Limits{})
+	store := memory.New(storage.Limits{})
 	exitCode := 0
-	if err := storage.Store(t.Context(), RunRecord{
+	if err := store.Store(t.Context(), storage.RunRecord{
 		ProgramName: "job",
 		StartedAt:   time.Now(),
 		State:       program.StateFinished,
@@ -228,7 +231,7 @@ func TestMeeseek_StorageDoesNotDriveTheSchedule(t *testing.T) {
 	}
 
 	runs := filepath.Join(t.TempDir(), "runs")
-	m := New(WithStorage(storage))
+	m := New(WithStorage(store))
 	shutdownOnCleanup(t, m)
 	addProgram(t, m, recordingProgram("job", runs, program.Interval(time.Hour)))
 	m.Start(t.Context())
@@ -238,7 +241,7 @@ func TestMeeseek_StorageDoesNotDriveTheSchedule(t *testing.T) {
 func TestMeeseekReload_RemovedProgramGetsItsHistoryBack(t *testing.T) {
 	t.Parallel()
 
-	m := runToCompletion(t, NewMemoryStorage(Limits{}), program.New("job", "echo"))
+	m := runToCompletion(t, memory.New(storage.Limits{}), program.New("job", "echo"))
 
 	m.Reload(t.Context(), []program.Program{program.New("other", "echo")}, time.Second)
 	if _, shown := m.Statistics()["job"]; shown {
@@ -268,18 +271,18 @@ func (s *testStorage) call(ctx context.Context) error {
 	return s.err
 }
 
-func (s *testStorage) Store(ctx context.Context, _ RunRecord) error { return s.call(ctx) }
+func (s *testStorage) Store(ctx context.Context, _ storage.RunRecord) error { return s.call(ctx) }
 
 func (s *testStorage) RecordsSince(
 	ctx context.Context,
 	_ string,
 	_ time.Time,
-) ([]RunRecord, error) {
+) ([]storage.RunRecord, error) {
 	return nil, s.call(ctx)
 }
 
-func (s *testStorage) Summary(ctx context.Context, _ string) (Summary, error) {
-	return Summary{}, s.call(ctx)
+func (s *testStorage) Summary(ctx context.Context, _ string) (storage.Summary, error) {
+	return storage.Summary{}, s.call(ctx)
 }
 
 // warnings is a logger that keeps the warnings it gets.

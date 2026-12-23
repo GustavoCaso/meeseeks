@@ -36,7 +36,7 @@ The project uses a Makefile for common development tasks:
 2. **Core Package** (`pkg/meeseeks/`) - Main process manager:
    - `Meeseek` interface - Main orchestrator for multiple programs
    - Supervisions - run each `program.Program`'s initial delay, retries and schedule (ADR-0011)
-   - `Storage` interface and its in-memory default (`storage.go`) keep one run record per completed run (ADR-0030). `records.go` reads a program's stored summary when it is added, and stores each run from the goroutine that ran it, with a timeout
+   - Each completed run is kept as one run record in a `storage.Storage` (`pkg/storage`, ADR-0030), by default `pkg/storage/memory`. Every implementation is tested with `storage.AssertStorageLogic`. `records.go` reads a program's stored summary when it is added, and stores each run from the goroutine that ran it, with a timeout
    - Statistics come from the storage and follow the program's name
    - Hot reloading with graceful shutdowns
 
@@ -57,7 +57,6 @@ The project uses a Makefile for common development tasks:
    - `internal/server/` - Unix socket daemon server
    - `internal/api/` - Unix socket client for the daemon, used by the CLI, TUI and desktop app
    - `internal/instancelock/` - The kernel-held lock that keeps one daemon per config directory (ADR-0013)
-   - `internal/storagetest/` - Rules every `Storage` implementation is tested against
    - `internal/login/` - Platform-specific start-at-login: launchd on macOS, systemd on Linux, Task Scheduler on Windows (ADR-0018)
    - `internal/logger/` - Internal logging infrastructure
    - `internal/format/` - Rendering of metrics shared by `status` and the TUI
@@ -146,7 +145,7 @@ Rules learned from review. Apply them to any code that tracks processes or draws
 - `pkg/meeseeks/meeseek.go` - Main process manager implementation
 - `pkg/program/program.go` - Individual program execution engine
 - `pkg/logger/logger.go` - Public logging interface definition
-- `pkg/meeseeks/storage.go` - Run records and the public storage interface
+- `pkg/storage/storage.go` - Run records and the public storage interface
 - `internal/config/config.go` - Configuration structure and validation
 - `internal/server/server.go` - Daemon mode Unix socket server
 - `internal/api/client.go` - Unix socket client for daemon communication

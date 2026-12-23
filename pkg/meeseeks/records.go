@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/GustavoCaso/meeseeks/pkg/storage"
+
 	"github.com/GustavoCaso/meeseeks/pkg/program"
 )
 
@@ -13,24 +15,24 @@ const storageTimeout = 10 * time.Second
 
 // storedSummary reads a program's stored summary. One that cannot be read
 // starts empty.
-func (m *meeseek) storedSummary(programName string) *Summary {
+func (m *meeseek) storedSummary(programName string) *storage.Summary {
 	ctx, cancel := context.WithTimeout(context.Background(), m.storageTimeout)
 	defer cancel()
 	summary, err := m.storage.Summary(ctx, programName)
 	if err != nil {
 		m.warn("could not read earlier runs of program", programName, err)
-		return &Summary{}
+		return &storage.Summary{}
 	}
 	return &summary
 }
 
 // record counts a completed run in its program's summary and stores it. A run
 // whose record cannot be stored still counts.
-func (m *meeseek) record(record RunRecord) {
+func (m *meeseek) record(record storage.RunRecord) {
 	m.mu.Lock()
 	summary := m.summaries[record.ProgramName]
 	if summary == nil {
-		summary = &Summary{}
+		summary = &storage.Summary{}
 		m.summaries[record.ProgramName] = summary
 	}
 	summary.Totals = summary.Totals.Add(record)
@@ -45,11 +47,11 @@ func (m *meeseek) record(record RunRecord) {
 }
 
 // summaryLocked returns a copy of a program's summary. Callers must hold m.mu.
-func (m *meeseek) summaryLocked(programName string) Summary {
+func (m *meeseek) summaryLocked(programName string) storage.Summary {
 	if summary := m.summaries[programName]; summary != nil {
 		return *summary
 	}
-	return Summary{}
+	return storage.Summary{}
 }
 
 func (m *meeseek) warn(msg, programName string, err error) {
@@ -59,8 +61,8 @@ func (m *meeseek) warn(msg, programName string, err error) {
 }
 
 // newRunRecord converts the result of a run. retry is 0 if it was not a retry.
-func newRunRecord(programName string, retry int, result program.RunResult) RunRecord {
-	record := RunRecord{
+func newRunRecord(programName string, retry int, result program.RunResult) storage.RunRecord {
+	record := storage.RunRecord{
 		ProgramName: programName,
 		Retry:       retry,
 		StartedAt:   result.StartedAt,
@@ -80,7 +82,7 @@ func newRunRecord(programName string, retry int, result program.RunResult) RunRe
 
 // lastExit converts a program's last record to the metrics of its last
 // completed process. It returns nil if that run had no process.
-func lastExit(record *RunRecord) *program.ExitMetrics {
+func lastExit(record *storage.RunRecord) *program.ExitMetrics {
 	if record == nil || record.ExitCode == nil {
 		return nil
 	}

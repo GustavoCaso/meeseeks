@@ -12,6 +12,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GustavoCaso/meeseeks/pkg/storage"
+	"github.com/GustavoCaso/meeseeks/pkg/storage/memory"
+
 	"github.com/GustavoCaso/meeseeks/pkg/logger"
 	"github.com/GustavoCaso/meeseeks/pkg/program"
 )
@@ -144,10 +147,10 @@ type meeseek struct {
 	wg           *sync.WaitGroup
 	mu           sync.RWMutex
 	logger       logger.Logger
-	storage      Storage
+	storage      storage.Storage
 	// summaries holds each program's totals and last record, by name. They are
 	// kept for removed programs, which get them back when added again.
-	summaries      map[string]*Summary
+	summaries      map[string]*storage.Summary
 	storageTimeout time.Duration
 
 	schedulerTick time.Duration // How often schedules check whether a run is due
@@ -161,7 +164,7 @@ func New(opts ...Option) Meeseek {
 		programs:     make(map[string]program.Program),
 		supervisions: make(map[string][]*supervision),
 		executions:   make(map[string]*executionTrack),
-		summaries:    make(map[string]*Summary),
+		summaries:    make(map[string]*storage.Summary),
 
 		schedulerTick:  intervalCheckDuration,
 		storageTimeout: storageTimeout,
@@ -173,7 +176,7 @@ func New(opts ...Option) Meeseek {
 
 	if m.storage == nil {
 		// Statistics need only the totals and the last record.
-		m.storage = NewMemoryStorage(Limits{MaxRecordsPerProgram: 1})
+		m.storage = memory.New(storage.Limits{MaxRecordsPerProgram: 1})
 	}
 
 	return m
@@ -410,7 +413,7 @@ func (m *meeseek) Statistics() map[string]Statistics {
 	for name, execRun := range m.executions {
 		lastRuns[name] = execRun.lastRunAt
 	}
-	summaries := make(map[string]Summary, len(programs))
+	summaries := make(map[string]storage.Summary, len(programs))
 	for name := range programs {
 		summaries[name] = m.summaryLocked(name)
 	}
@@ -671,7 +674,7 @@ func (m *meeseek) executeScheduledProgram(launch *supervision, prog program.Prog
 func (m *meeseek) collectProgramStatistics(
 	prog program.Program,
 	lastRunAt time.Time,
-	summary Summary,
+	summary storage.Summary,
 ) Statistics {
 	programName := prog.Name()
 
