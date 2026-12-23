@@ -1,6 +1,6 @@
 # Run records live in pluggable storage, in memory or SQLite
 
-Statistics and last exits lived only in the daemon's memory, so a restart erased them and no history existed. Each completed run, including each retry and each launch that failed to start, now produces one run record, written through a small public storage interface in `pkg/meeseeks`. It comes with an in-memory implementation, which is the default, and a SQLite one in its own public package, so library users can bring their own storage and compile the SQLite driver only if they import it. The daemon chooses with a `storage` block in the config:
+Statistics and last exits lived only in the daemon's memory, so a restart erased them and no history existed. Each completed run, including each retry and each launch that failed to start, now produces one run record, written through a small public storage interface in `pkg/storage`. It comes with an in-memory implementation in `pkg/storage/memory`, which is the default, and a SQLite one in its own public package, so library users can bring their own storage and compile the SQLite driver only if they import it. The daemon chooses with a `storage` block in the config:
 
 ```yaml
 storage:
