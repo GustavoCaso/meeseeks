@@ -51,11 +51,14 @@ type processGroup struct {
 	terminating bool
 	// stopRequested records that a termination or kill reached the group.
 	stopRequested bool
-	exited        bool // The leader has exited, but may not be reaped yet.
-	closed        bool // The group must not be signaled again.
-	cancelErr     error
-	killTimer     *time.Timer
-	killAt        time.Time
+	// deadlineMissed records that the program's deadline passed before anything
+	// asked the group to stop.
+	deadlineMissed bool
+	exited         bool // The leader has exited, but may not be reaped yet.
+	closed         bool // The group must not be signaled again.
+	cancelErr      error
+	killTimer      *time.Timer
+	killAt         time.Time
 }
 
 func newProcessGroup(ctx context.Context, cmd *exec.Cmd, grace time.Duration) *processGroup {
@@ -118,6 +121,7 @@ func (g *processGroup) watchContext() {
 		return
 	}
 	g.cancelErr = g.ctx.Err()
+	g.deadlineMissed = !g.stopRequested && errors.Is(context.Cause(g.ctx), errDeadlineMissed)
 	g.mu.Unlock()
 
 	err := g.terminate(g.grace)
@@ -199,6 +203,14 @@ func (g *processGroup) stopped(err error) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return stoppedByTermination(exitErr, g.stopRequested)
+}
+
+// interrupted reports whether the run was asked to stop before it ended, other
+// than by missing its deadline.
+func (g *processGroup) interrupted() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return (g.stopRequested || g.cancelErr != nil) && !g.deadlineMissed
 }
 
 // killDeadline returns when the pending forced kill is due.
