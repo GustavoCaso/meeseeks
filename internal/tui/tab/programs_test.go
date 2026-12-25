@@ -106,3 +106,21 @@ func detailsTab(t *testing.T, processes []program.ProcessUsage) *Programs {
 	})
 	return tab
 }
+
+func TestProgramsView_ShowsADashForAProgramThatNeverRan(t *testing.T) {
+	t.Parallel()
+
+	tab, ok := NewPrograms(nil).(*Programs)
+	if !ok {
+		t.Fatal("unexpected tab type")
+	}
+	tab.Update(messages.StatusUpdateMsg{
+		Statistics: map[string]meeseeks.Statistics{
+			"job": {ProgramName: "job", State: "not started"},
+		},
+	})
+	tab.SetSize(100, 40)
+	if view := tab.View(); !strings.Contains(view, "Last Run:   -") {
+		t.Fatalf("expected a dash for the last run, got:\n%s", view)
+	}
+}
