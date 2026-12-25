@@ -522,7 +522,7 @@ The daemon keeps a run record of every completed run: when it started, how long 
 | `memory` (default) | until the daemon stops | no limit | 1000 |
 | `sqlite` | across restarts, in `${MEESEEKS_CONFIG_DIR}/meeseeks.db` | `2160h` (90 days) | no limit |
 
-- Whichever limit is reached first deletes records. `0` means no limit. `max_age` counts from the end of a run. `max_records_per_program` keeps the records stored last, even if the system clock was ahead when older ones were written.
+- Whichever limit is reached first deletes records. `0` means no limit. `max_age` counts from the end of a run. `max_records_per_program` keeps the records stored last, even if the system clock was ahead when older ones were written. Each program's last record is kept whatever its age, so its last exit survives.
 - Deleting records never lowers a program's counts in `status`.
 - Records belong to the program's name, so they survive a change to its configuration. Records of a removed program are kept but not shown, and return if you add the program back.
 - Run records do not affect schedules: an interval program still runs once when the daemon starts.

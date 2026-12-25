@@ -48,7 +48,8 @@ func (s *Storage) Store(_ context.Context, record storage.RunRecord) error {
 }
 
 // deleteExpiredLocked applies the age limit to every program, because one that
-// no longer runs would otherwise keep its records forever.
+// no longer runs would otherwise keep its records forever. Each program's newest
+// record stays, because it holds the program's last exit.
 func (s *Storage) deleteExpiredLocked(now time.Time) {
 	if s.limits.MaxAge <= 0 {
 		return
@@ -56,9 +57,12 @@ func (s *Storage) deleteExpiredLocked(now time.Time) {
 
 	oldest := now.Add(-s.limits.MaxAge)
 	for name, records := range s.records {
-		s.records[name] = slices.DeleteFunc(records, func(record storage.RunRecord) bool {
+		newest := len(records) - 1
+		last := records[newest]
+		older := slices.DeleteFunc(records[:newest], func(record storage.RunRecord) bool {
 			return record.EndedAt().Before(oldest)
 		})
+		s.records[name] = append(older, last)
 	}
 }
 
