@@ -11,31 +11,41 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/GustavoCaso/meeseeks/internal/api"
-	"github.com/GustavoCaso/meeseeks/internal/config"
 	"github.com/GustavoCaso/meeseeks/internal/instancelock"
+
+	"github.com/GustavoCaso/meeseeks/internal/config"
 	"github.com/GustavoCaso/meeseeks/internal/logger"
 	"github.com/GustavoCaso/meeseeks/pkg/meeseeks"
 	"github.com/GustavoCaso/meeseeks/pkg/program"
 )
 
 type Server struct {
-	meeseeks   meeseeks.Meeseek
-	server     *http.Server
-	lock       *instancelock.Lock
-	sockPath   string
-	configPath string
-	mu         sync.RWMutex
-	running    bool
-	logger     *logger.Logger
-	timeout    time.Duration
+	meeseeks meeseeks.Meeseek
+	// managerReady is set once meeseeks is, so requests and Wait can tell without the lock.
+	managerReady atomic.Bool
+	server       *http.Server
+	lock         *instancelock.Lock
+	sockPath     string
+	configPath   string
+	mu           sync.RWMutex
+	running      bool
+	logger       *logger.Logger
+	timeout      time.Duration
 
 	shutdownRequested chan struct{}
 	shutdownOnce      sync.Once
 
 	processes *processRegistry
+
+	// cfg is the config as last read: by New, then by each successful reload, so
+	// a start after a stop sees the reloads in between.
+	cfg          atomic.Pointer[config.Config]
+	storage      config.StorageSettings // As of the last start.
+	closeStorage func() error
 }
 
 func New(
@@ -45,7 +55,6 @@ func New(
 	timeout time.Duration,
 ) (*Server, error) {
 	s := &Server{
-		meeseeks:   meeseeks.New(meeseeks.Logger(logger)),
 		sockPath:   sockPath,
 		configPath: configPath,
 		logger:     logger,
@@ -56,18 +65,19 @@ func New(
 		processes: newProcessRegistry(sockPath+".processes", logger),
 	}
 
-	err := s.loadConfig()
+	cfg, err := config.LoadConfig(configPath)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to load config: %w", err)
 	}
+	s.cfg.Store(cfg)
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/statistics", s.handleStatistics)
-	mux.HandleFunc("/reload", s.handleReload)
-	mux.HandleFunc("/logs", s.handleLogs)
-	mux.HandleFunc("/follow-logs", s.handleFollowLogs)
-	mux.HandleFunc("/stop", s.handleStop)
-	mux.HandleFunc("/run-program", s.handleRunProgram)
+	mux.HandleFunc("/statistics", s.needsManager(s.handleStatistics))
+	mux.HandleFunc("/reload", s.needsManager(s.handleReload))
+	mux.HandleFunc("/logs", s.needsManager(s.handleLogs))
+	mux.HandleFunc("/follow-logs", s.needsManager(s.handleFollowLogs))
+	mux.HandleFunc("/stop", s.needsManager(s.handleStop))
+	mux.HandleFunc("/run-program", s.needsManager(s.handleRunProgram))
 	mux.HandleFunc("/shutdown", s.handleShutdown)
 
 	s.server = &http.Server{
@@ -118,6 +128,13 @@ func (s *Server) Start(ctx context.Context) error {
 		return fmt.Errorf("failed to create socket: %w", err)
 	}
 
+	// The lock also keeps other daemons away from the run record database.
+	if err = s.createManager(ctx); err != nil {
+		_ = listener.Close()
+		_ = lock.Release()
+		return err
+	}
+
 	s.lock = lock
 	s.running = true
 
@@ -129,6 +146,36 @@ func (s *Server) Start(ctx context.Context) error {
 		}
 	}()
 
+	return nil
+}
+
+// createManager opens the storage and adds the programs of the config as last
+// read.
+func (s *Server) createManager(ctx context.Context) error {
+	cfg := s.cfg.Load()
+	programs, err := s.createPrograms(cfg)
+	if err != nil {
+		return err
+	}
+	settings, err := cfg.Storage.Settings()
+	if err != nil {
+		return err
+	}
+	s.storage = settings
+
+	storage, closeStorage := s.openStorage(ctx)
+	manager := meeseeks.New(meeseeks.Logger(s.logger), meeseeks.WithStorage(storage))
+
+	for _, prog := range programs {
+		if addErr := manager.AddProgram(prog); addErr != nil {
+			return errors.Join(
+				fmt.Errorf("failed to add program %s: %w", prog.Name(), addErr), closeStorage())
+		}
+	}
+
+	s.meeseeks = manager
+	s.closeStorage = closeStorage
+	s.managerReady.Store(true)
 	return nil
 }
 
@@ -152,7 +199,9 @@ func (s *Server) Stop() error {
 	}
 
 	errs = append(errs, os.RemoveAll(s.sockPath))
+	// Shutdown returns once every run has been recorded.
 	errs = append(errs, s.meeseeks.Shutdown(s.timeout))
+	errs = append(errs, s.closeStorage())
 
 	// Released last, so a new daemon cannot start while programs are stopping.
 	errs = append(errs, s.lock.Release())
@@ -161,8 +210,26 @@ func (s *Server) Stop() error {
 	return errors.Join(errs...)
 }
 
+// Wait blocks until the programs have finished. It returns at once before a
+// successful Start, when there are none.
 func (s *Server) Wait(ctx context.Context) error {
+	if !s.managerReady.Load() {
+		return nil
+	}
 	return s.meeseeks.Wait(ctx)
+}
+
+// needsManager answers requests that arrive before Start created the manager.
+func (s *Server) needsManager(handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		// Not the lock, which Stop holds while it waits for requests to end.
+		if !s.managerReady.Load() {
+			w.Header().Set("Content-Type", "application/json")
+			handleResponse(w, api.Response{Success: false, Error: "meeseeks has not started"})
+			return
+		}
+		handler(w, r)
+	}
 }
 
 // ShutdownRequested closes when a client asks the daemon to exit. The daemon's
@@ -171,28 +238,23 @@ func (s *Server) ShutdownRequested() <-chan struct{} {
 	return s.shutdownRequested
 }
 
-func (s *Server) loadConfig() error {
-	cfg, err := config.LoadConfig(s.configPath)
-	if err != nil {
-		return fmt.Errorf("failed to load config: %w", err)
-	}
-
+// createPrograms creates the programs of a config that LoadConfig validated.
+func (s *Server) createPrograms(cfg *config.Config) ([]program.Program, error) {
+	programs := make([]program.Program, 0, len(cfg.Programs))
 	for _, programConfig := range cfg.Programs {
-		prog, programErr := createProgramFromConfig(
+		prog, err := createProgramFromConfig(
 			programConfig,
 			s.logger,
 			program.Tracker(s.processes),
 		)
-		if programErr != nil {
-			return programErr
+		if err != nil {
+			return nil, fmt.Errorf(
+				"failed to create program from configuration %s: %w", programConfig.Name, err)
 		}
 
-		if addErr := s.meeseeks.AddProgram(prog); addErr != nil {
-			return fmt.Errorf("failed to add scheduled program %s: %w", programConfig.Name, addErr)
-		}
+		programs = append(programs, prog)
 	}
-
-	return nil
+	return programs, nil
 }
 
 func (s *Server) handleStatistics(w http.ResponseWriter, r *http.Request) {
@@ -385,29 +447,14 @@ func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	programs := []program.Program{}
-
-	for _, programConfig := range cfg.Programs {
-		prog, programErr := createProgramFromConfig(
-			programConfig,
-			s.logger,
-			program.Tracker(s.processes),
-		)
-		if programErr != nil {
-			resp := api.Response{
-				Success: false,
-				Error: fmt.Sprintf(
-					"failed to create program from configuration %s: %s",
-					programConfig.Name,
-					programErr.Error(),
-				),
-			}
-			handleResponse(w, resp)
-			return
-		}
-
-		programs = append(programs, prog)
+	programs, err := s.createPrograms(cfg)
+	if err != nil {
+		handleResponse(w, api.Response{Success: false, Error: err.Error()})
+		return
 	}
+
+	s.warnIfStorageChanged(cfg)
+	s.cfg.Store(cfg)
 
 	// Reloading can outlast the server's write timeout while kill_grace runs.
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})

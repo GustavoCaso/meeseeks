@@ -195,7 +195,6 @@ func startServer(
 	timeout time.Duration,
 ) (*server.Server, error) {
 	s, err := server.New(sockPath, configPath, logger, timeout)
-
 	if err != nil {
 		return nil, err
 	}

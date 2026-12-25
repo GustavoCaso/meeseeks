@@ -93,6 +93,23 @@ func TestDecodeProgramsClearsNeverRunTimes(t *testing.T) {
 	}
 }
 
+func TestDecodeProgramsShowsRunsFromBeforeARestart(t *testing.T) {
+	programs, err := decodePrograms(map[string]any{
+		"job": map[string]any{
+			"state": "not started", "interval": "24h0m0s", "successful_runs": 7,
+			"last_run_at": "2026-01-02 03:04:05",
+			"metrics":     map[string]any{"last_exit": map[string]any{"exit_code": 0}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := programs[0]
+	if got.Successful != 7 || got.LastRunAt == "" || got.NextRunAt != "" || got.LastExit == nil {
+		t.Fatalf("unexpected program: %+v", got)
+	}
+}
+
 func TestProcessViewWithoutSample(t *testing.T) {
 	view := processView(&program.ProcessMetrics{PID: 7})
 	if view.Sampled || view.CPU != "" || view.Processes == nil || len(view.Processes) != 0 {

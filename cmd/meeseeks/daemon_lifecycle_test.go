@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -196,5 +197,30 @@ func TestStartDetached_WorksRightAfterExit(t *testing.T) {
 	}
 	if code, output := runMeeseeks(t, bin, "exit"); code != 0 {
 		t.Fatalf("final exit returned %d: %s", code, output)
+	}
+}
+
+func TestDaemon_SQLiteStatisticsSurviveARestart(t *testing.T) {
+	configDir := setMeeseeksConfigDirForTest(t)
+	writeDaemonConfig(t, configDir, `programs:
+  - name: job
+    command: echo
+storage:
+  type: sqlite
+`)
+	bin := buildMeeseeks(t)
+
+	for restart := range 2 {
+		if code, output := runMeeseeks(t, bin, "start", "-d"); code != 0 {
+			t.Fatalf("start -d returned %d: %s", code, output)
+		}
+		want := fmt.Sprintf(`"successful_runs": %d`, restart+1)
+		waitFor(t, 10*time.Second, func() bool {
+			_, output := runMeeseeks(t, bin, "status", "-f", "json", "job")
+			return strings.Contains(output, want)
+		}, "status never showed "+want)
+		if code, output := runMeeseeks(t, bin, "exit"); code != 0 {
+			t.Fatalf("exit returned %d: %s", code, output)
+		}
 	}
 }

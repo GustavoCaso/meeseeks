@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/GustavoCaso/meeseeks/internal/api"
+
 	"github.com/GustavoCaso/meeseeks/internal/logger"
 	"github.com/GustavoCaso/meeseeks/pkg/program"
 )
