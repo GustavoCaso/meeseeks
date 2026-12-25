@@ -70,6 +70,18 @@ func AssertStorageLogic(t *testing.T, open func(*testing.T, Limits) Storage) {
 		}
 	})
 
+	t.Run("compares with times that nanoseconds cannot represent", func(t *testing.T) {
+		storage := open(t, Limits{})
+		store(t, storage, successfulRun("job", time.Now()))
+
+		for year, want := range map[int]int{1: 1, 1500: 1, 2400: 0} {
+			since := time.Date(year, time.January, 1, 0, 0, 0, 0, time.UTC)
+			if got := len(read(t, storage, "job", since)); got != want {
+				t.Errorf("got %d records since year %d, want %d", got, year, want)
+			}
+		}
+	})
+
 	t.Run("is empty for an unknown program", func(t *testing.T) {
 		storage := open(t, Limits{})
 		if records := read(t, storage, "job", time.Time{}); len(records) != 0 {
