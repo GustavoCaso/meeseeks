@@ -3,6 +3,7 @@ package sqlite
 import (
 	"bytes"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -197,6 +198,9 @@ func TestOpen_RejectsWhatItDoesNotUnderstand(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), tt.want) || !strings.Contains(err.Error(), path) {
 				t.Fatalf("Open() error = %q, want it to contain %q and the path", err, tt.want)
+			}
+			if errors.Is(err, ErrUnavailable) {
+				t.Fatalf("Open() error = %q, want one that is not ErrUnavailable", err)
 			}
 		})
 	}

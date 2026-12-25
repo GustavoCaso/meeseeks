@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"time"
 
@@ -41,6 +42,11 @@ func (s *Server) openStorage(ctx context.Context) (storage.Storage, func() error
 		return db, db.Close
 	}
 
+	fix := "run `meeseeks exit`, move the file aside, then start meeseeks again"
+	if errors.Is(err, sqlite.ErrUnavailable) {
+		fix = "leave the file in place, close any program that has it open, check that " +
+			"meeseeks may read and write it, then run `meeseeks exit` and start meeseeks again"
+	}
 	s.logger.Error(
 		"could not open the run record database, keeping run records in memory until meeseeks restarts",
 		"file",
@@ -48,7 +54,7 @@ func (s *Server) openStorage(ctx context.Context) (storage.Storage, func() error
 		"error",
 		err.Error(),
 		"fix",
-		"run `meeseeks exit`, move the file aside, then start meeseeks again",
+		fix,
 	)
 	// The configured limits are meant for a file, so memory gets its own defaults.
 	fallback, _ := config.StorageConfig{Type: config.StorageMemory}.Settings()
