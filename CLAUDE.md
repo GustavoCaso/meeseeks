@@ -36,7 +36,8 @@ The project uses a Makefile for common development tasks:
 2. **Core Package** (`pkg/meeseeks/`) - Main process manager:
    - `Meeseek` interface - Main orchestrator for multiple programs
    - Supervisions - run each `program.Program`'s initial delay, retries and schedule (ADR-0011)
-   - Statistics tracking and program lifecycle management
+   - Each completed run is kept as one run record in a `storage.Storage` (`pkg/storage`, ADR-0030). Without `WithStorage`, a no-op storage keeps nothing and statistics come from the summaries meeseek holds. Every implementation that keeps records is tested with `storage.AssertStorageLogic`. `records.go` reads a program's stored summary when it is added, and stores each run from the goroutine that ran it, with a timeout
+   - Statistics start from the stored summary and follow the program's name
    - Hot reloading with graceful shutdowns
 
 3. **Program Package** (`pkg/program/`) - Individual process execution:
@@ -144,6 +145,7 @@ Rules learned from review. Apply them to any code that tracks processes or draws
 - `pkg/meeseeks/meeseek.go` - Main process manager implementation
 - `pkg/program/program.go` - Individual program execution engine
 - `pkg/logger/logger.go` - Public logging interface definition
+- `pkg/storage/storage.go` - Run records and the public storage interface
 - `internal/config/config.go` - Configuration structure and validation
 - `internal/server/server.go` - Daemon mode Unix socket server
 - `internal/api/client.go` - Unix socket client for daemon communication

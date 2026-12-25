@@ -118,7 +118,7 @@ Resource usage of a running program's process group: CPU, memory, uptime and pro
 _Avoid_: statistics, stats
 
 **Statistics**:
-Counts of how a program's runs ended: successes, failures and retries.
+Counts of how a program's runs ended: successes, failures and retries. Every retry is a run of its own, and interrupted runs are left out of successes and failures.
 _Avoid_: metrics
 
 **Sample**:
