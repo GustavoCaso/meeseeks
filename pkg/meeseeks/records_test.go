@@ -376,3 +376,23 @@ func TestMeeseek_HungStorageDelaysOnlyUntilItsTimeout(t *testing.T) {
 		}
 	}
 }
+
+func TestMeeseek_DefaultStorageKeepsStatistics(t *testing.T) {
+	t.Parallel()
+
+	m := New()
+	shutdownOnCleanup(t, m)
+	addProgram(t, m, program.New("job", "echo"))
+
+	for range 2 {
+		if err := m.Run("job"); err != nil {
+			t.Fatalf("Run() error = %v", err)
+		}
+	}
+
+	stats := statistic(t, m, "job")
+	requireCounts(t, stats, 2, 0, 0)
+	if stats.Metrics.LastExit == nil {
+		t.Fatal("last exit is missing")
+	}
+}

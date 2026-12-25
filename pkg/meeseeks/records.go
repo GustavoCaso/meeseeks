@@ -13,6 +13,24 @@ import (
 // the program whose run is being recorded, by at most this long.
 const storageTimeout = 10 * time.Second
 
+// noopStorage is the default storage. It keeps nothing: statistics need only the
+// summaries that meeseek holds itself.
+type noopStorage struct{}
+
+func (noopStorage) Store(context.Context, storage.RunRecord) error {
+	return nil
+}
+
+func (noopStorage) RecordsSince(
+	context.Context, string, time.Time,
+) ([]storage.RunRecord, error) {
+	return []storage.RunRecord{}, nil
+}
+
+func (noopStorage) Summary(context.Context, string) (storage.Summary, error) {
+	return storage.Summary{}, nil
+}
+
 // storedSummary reads a program's stored summary. One that cannot be read
 // starts empty.
 func (m *meeseek) storedSummary(programName string) *storage.Summary {
@@ -27,13 +45,15 @@ func (m *meeseek) storedSummary(programName string) *storage.Summary {
 }
 
 // record counts a completed run in its program's summary and stores it. A run
-// whose record cannot be stored still counts.
-func (m *meeseek) record(record storage.RunRecord) {
+// whose record cannot be stored still counts. retry is 0 if it was not a retry.
+func (m *meeseek) record(programName string, retry int, result program.RunResult) {
+	record := newRunRecord(programName, retry, result)
+
 	m.mu.Lock()
-	summary := m.summaries[record.ProgramName]
+	summary := m.summaries[programName]
 	if summary == nil {
 		summary = &storage.Summary{}
-		m.summaries[record.ProgramName] = summary
+		m.summaries[programName] = summary
 	}
 	summary.Totals = summary.Totals.Add(record)
 	summary.Last = &record
@@ -42,7 +62,7 @@ func (m *meeseek) record(record storage.RunRecord) {
 	ctx, cancel := context.WithTimeout(context.Background(), m.storageTimeout)
 	defer cancel()
 	if err := m.storage.Store(ctx, record); err != nil {
-		m.warn("run record lost", record.ProgramName, err)
+		m.warn("run record lost", programName, err)
 	}
 }
 

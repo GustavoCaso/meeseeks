@@ -16,11 +16,14 @@ func Logger(logger logger.Logger) Option {
 	}
 }
 
-// WithStorage sets where run records are kept. The default keeps in memory only
-// what statistics need: each program's totals and last record. The caller closes
-// the storage after Shutdown has returned, when every call to it has returned.
+// WithStorage sets where run records are kept. By default no record is
+// kept, and statistics cover only the runs since this Meeseek was created. The
+// caller closes the storage after Shutdown has returned, when every call to it
+// has returned.
 func WithStorage(s storage.Storage) Option {
 	return func(m *meeseek) {
-		m.storage = s
+		if s != nil {
+			m.storage = s
+		}
 	}
 }

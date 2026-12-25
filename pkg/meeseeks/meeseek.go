@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/GustavoCaso/meeseeks/pkg/storage"
-	"github.com/GustavoCaso/meeseeks/pkg/storage/memory"
 
 	"github.com/GustavoCaso/meeseeks/pkg/logger"
 	"github.com/GustavoCaso/meeseeks/pkg/program"
@@ -80,8 +79,8 @@ type Meeseek interface {
 }
 
 // Statistics tracks individual program execution statistics. The counts and the
-// last run come from the storage, so they cover every version of the program and,
-// depending on the storage, runs from before this process started.
+// last run cover every version of the program and, if a storage kept them, runs
+// from before this process started.
 type Statistics struct {
 	ProgramName string `json:"program_name"`
 	State       string `json:"state"`
@@ -165,6 +164,7 @@ func New(opts ...Option) Meeseek {
 		supervisions: make(map[string][]*supervision),
 		executions:   make(map[string]*executionTrack),
 		summaries:    make(map[string]*storage.Summary),
+		storage:      noopStorage{},
 
 		schedulerTick:  intervalCheckDuration,
 		storageTimeout: storageTimeout,
@@ -172,11 +172,6 @@ func New(opts ...Option) Meeseek {
 
 	for _, opt := range opts {
 		opt(m)
-	}
-
-	if m.storage == nil {
-		// Statistics need only the totals and the last record.
-		m.storage = memory.New(storage.Limits{MaxRecordsPerProgram: 1})
 	}
 
 	return m
@@ -592,7 +587,7 @@ func (m *meeseek) run(launch *supervision, prog program.Program, retry int) bool
 		return false
 	}
 
-	m.record(newRunRecord(name, retry, result))
+	m.record(name, retry, result)
 
 	if m.logger != nil {
 		m.logger.Info(
