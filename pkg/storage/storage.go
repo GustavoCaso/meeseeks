@@ -98,7 +98,8 @@ type Storage interface {
 // Limits bounds how many run records a storage keeps. Whichever limit is
 // reached first deletes records. Zero means no limit.
 type Limits struct {
-	// MaxAge is how long after its run ended a record is kept.
+	// MaxAge is how long after its run ended a record is kept. The record a program
+	// stored last is kept whatever its age, so Summary.Last outlives the limit.
 	MaxAge time.Duration
 	// MaxRecordsPerProgram is how many records each program keeps: the ones stored
 	// last, whatever their start time.

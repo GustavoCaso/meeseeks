@@ -63,6 +63,7 @@ func TestOpen_KeepsRecordsAndAppliesNewLimits(t *testing.T) {
 	for minute := range 3 {
 		store("job", base.Add(time.Duration(minute)*time.Minute))
 	}
+	store("old", base.Add(-25*time.Hour))
 	store("old", base.Add(-24*time.Hour))
 	if err := first.Close(); err != nil {
 		t.Fatalf("Close() error = %v", err)
@@ -72,7 +73,7 @@ func TestOpen_KeepsRecordsAndAppliesNewLimits(t *testing.T) {
 	}
 
 	second := openForTest(t, path, storage.Limits{MaxAge: 2 * time.Hour, MaxRecordsPerProgram: 2})
-	for name, want := range map[string]int{"job": 2, "old": 0} {
+	for name, want := range map[string]int{"job": 2, "old": 1} {
 		records, err := second.RecordsSince(t.Context(), name, time.Time{})
 		if err != nil {
 			t.Fatalf("RecordsSince() error = %v", err)
