@@ -25,6 +25,10 @@ import (
 // to the layout must raise it and migrate older databases (ADR-0023).
 const layoutVersion = 1
 
+// applicationID marks a database as ours ("MEES" in ASCII). Other applications
+// also number their layouts from 1, so user_version cannot tell them apart.
+const applicationID = 0x4D454553
+
 // layout creates an empty database. Times and durations are in nanoseconds.
 const layout = `
 CREATE TABLE run_records (
@@ -114,28 +118,39 @@ func (s *Storage) Close() error {
 // understand, and applies the limits.
 func (s *Storage) prepare(ctx context.Context) error {
 	return s.inTransaction(ctx, func(tx *sql.Tx) error {
-		var version, objects int
+		var application, version, objects int
+		row := tx.QueryRowContext(ctx, "PRAGMA application_id")
+		if err := row.Scan(&application); err != nil {
+			return err
+		}
 		if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 			return err
 		}
-		row := tx.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master")
+		row = tx.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master")
 		if err := row.Scan(&objects); err != nil {
 			return err
 		}
 
 		switch {
-		case version == 0 && objects == 0:
-			create := fmt.Sprintf("%s\nPRAGMA user_version = %d;", layout, layoutVersion)
+		case application == 0 && version == 0 && objects == 0:
+			create := fmt.Sprintf("%s\nPRAGMA application_id = %d;\nPRAGMA user_version = %d;",
+				layout, applicationID, layoutVersion)
 			if _, err := tx.ExecContext(ctx, create); err != nil {
 				return fmt.Errorf("create layout: %w", err)
 			}
+		case application != applicationID:
+			return errors.New("not a meeseeks database")
 		case version > layoutVersion:
 			return fmt.Errorf(
 				"layout version %d was written by a newer meeseeks, this one understands up to %d",
 				version, layoutVersion,
 			)
 		case version != layoutVersion:
-			return errors.New("not a meeseeks database")
+			return fmt.Errorf("unknown layout version %d", version)
+		}
+
+		if err := checkPages(ctx, tx); err != nil {
+			return err
 		}
 
 		if err := s.deleteExpired(ctx, tx); err != nil {
@@ -143,6 +158,20 @@ func (s *Storage) prepare(ctx context.Context) error {
 		}
 		return s.deleteExcess(ctx, tx)
 	})
+}
+
+// checkPages reads the whole database, because SQLite otherwise reports a damaged
+// page only when a query reaches it, after the caller could have replaced the
+// storage.
+func checkPages(ctx context.Context, tx *sql.Tx) error {
+	var result string
+	if err := tx.QueryRowContext(ctx, "PRAGMA quick_check(1)").Scan(&result); err != nil {
+		return fmt.Errorf("database is damaged: %w", err)
+	}
+	if result != "ok" {
+		return fmt.Errorf("database is damaged: %s", result)
+	}
+	return nil
 }
 
 // Store implements storage.Storage.

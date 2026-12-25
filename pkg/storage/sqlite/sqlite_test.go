@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"bytes"
 	"database/sql"
 	"os"
 	"path/filepath"
@@ -89,6 +90,21 @@ func TestOpen_KeepsRecordsAndAppliesNewLimits(t *testing.T) {
 	}
 }
 
+// damageSecondPage leaves the header and the schema, on the first page, intact.
+func damageSecondPage(t *testing.T, path string) {
+	t.Helper()
+
+	const pageSize = 4096
+	file, err := os.OpenFile(path, os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatalf("open file: %v", err)
+	}
+	defer file.Close()
+	if _, err = file.WriteAt(bytes.Repeat([]byte{0xff}, pageSize), pageSize); err != nil {
+		t.Fatalf("damage page: %v", err)
+	}
+}
+
 func TestOpen_RejectsWhatItDoesNotUnderstand(t *testing.T) {
 	t.Parallel()
 
@@ -123,6 +139,28 @@ func TestOpen_RejectsWhatItDoesNotUnderstand(t *testing.T) {
 				execute(t, path, "CREATE TABLE notes (body TEXT)")
 			},
 			want: "not a meeseeks database",
+		},
+		{
+			name: "another application's database with our layout version",
+			prepare: func(t *testing.T, path string) {
+				execute(t, path, "CREATE TABLE notes (body TEXT); PRAGMA user_version = 1")
+			},
+			want: "not a meeseeks database",
+		},
+		{
+			name: "empty database of another application",
+			prepare: func(t *testing.T, path string) {
+				execute(t, path, "PRAGMA application_id = 42")
+			},
+			want: "not a meeseeks database",
+		},
+		{
+			name: "damaged page",
+			prepare: func(t *testing.T, path string) {
+				_ = openForTest(t, path, storage.Limits{}).Close()
+				damageSecondPage(t, path)
+			},
+			want: "database is damaged",
 		},
 		{
 			name: "corrupted file",
