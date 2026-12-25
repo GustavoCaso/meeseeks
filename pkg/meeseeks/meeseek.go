@@ -435,8 +435,9 @@ func (m *meeseek) Statistics() map[string]Statistics {
 }
 
 func (m *meeseek) Shutdown(timeout time.Duration) error {
-	// Only until every launch is stopped: a reload that starts later must join the
-	// wait below, not start programs after Shutdown has returned.
+	// Only until every launch is stopped: a reload that takes the lock later joins
+	// the wait below, so its programs do not outlive Shutdown. One still queued for
+	// the lock when that wait ends is missed (#138).
 	m.reloadMu.Lock()
 	m.mu.Lock()
 	stopping := m.beginStopAllLocked()
