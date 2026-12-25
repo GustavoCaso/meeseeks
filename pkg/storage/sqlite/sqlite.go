@@ -59,19 +59,26 @@ CREATE TABLE totals (
 );
 ` + indexByProgram
 
+// trimBatch is how many records one transaction deletes at most, so that neither
+// an open nor a Store has to finish a large backlog within its deadline.
+const trimBatch = 10_000
+
 const recordColumns = `program, retry, started_at, duration, state, exit_code, interrupted,
 	cpu_time, peak_memory_bytes, peak_processes, peak_threads`
 
 // Storage is a storage.Storage backed by one SQLite database file.
 type Storage struct {
-	db     *sql.DB
-	path   string
-	limits storage.Limits
+	db        *sql.DB
+	path      string
+	limits    storage.Limits
+	trimBatch int
 }
 
 // Open opens the database at path, creating it if it does not exist, and deletes
-// the records that limits no longer allow. The directory must exist. Only one
-// process may use a database at a time. Close the storage after its last use.
+// the records that limits no longer allow. If ctx reaches its deadline while it
+// deletes them, it still succeeds, and each Store deletes some of the rest. The
+// directory must exist. Only one process may use a database at a time. Close the
+// storage after its last use.
 func Open(ctx context.Context, path string, limits storage.Limits) (*Storage, error) {
 	path, err := filepath.Abs(path)
 	if err != nil {
@@ -94,8 +101,12 @@ func Open(ctx context.Context, path string, limits storage.Limits) (*Storage, er
 	// SQLite allows one writer, and a second connection would only wait for it.
 	db.SetMaxOpenConns(1)
 
-	s := &Storage{db: db, path: path, limits: limits}
+	s := &Storage{db: db, path: path, limits: limits, trimBatch: trimBatch}
 	if err = s.prepare(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open database %s: %w", path, err)
+	}
+	if err = s.trim(ctx); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("open database %s: %w", path, err)
 	}
@@ -119,8 +130,8 @@ func (s *Storage) Close() error {
 	return s.db.Close()
 }
 
-// prepare creates the layout in an empty database, migrates an older one, rejects
-// one it does not understand, and applies the limits.
+// prepare creates the layout in an empty database, migrates an older one, and
+// rejects one it does not understand.
 func (s *Storage) prepare(ctx context.Context) error {
 	return s.inTransaction(ctx, func(tx *sql.Tx) error {
 		var application, version, objects int
@@ -157,15 +168,78 @@ func (s *Storage) prepare(ctx context.Context) error {
 		if err := checkPages(ctx, tx); err != nil {
 			return err
 		}
-		if err := migrate(ctx, tx, version); err != nil {
-			return err
-		}
-
-		if err := s.deleteExpired(ctx, tx); err != nil {
-			return err
-		}
-		return s.deleteExcess(ctx, tx)
+		return migrate(ctx, tx, version)
 	})
+}
+
+// trim applies the limits to every program. The record limit may have been
+// lowered since the database was last open. Each batch is committed, so running
+// out of time keeps the progress and is not an error.
+func (s *Storage) trim(ctx context.Context) error {
+	err := s.inBatches(ctx, func(tx *sql.Tx) (int64, error) {
+		return s.deleteExpired(ctx, tx)
+	})
+	if err == nil {
+		err = s.trimExcess(ctx)
+	}
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return nil
+	}
+	return err
+}
+
+func (s *Storage) trimExcess(ctx context.Context) error {
+	programs, err := s.programs(ctx)
+	if err != nil {
+		return err
+	}
+	for _, programName := range programs {
+		err = s.inBatches(ctx, func(tx *sql.Tx) (int64, error) {
+			return s.deleteExcess(ctx, tx, programName)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// inBatches repeats remove, each time in a transaction of its own, until it
+// deletes less than a full batch.
+func (s *Storage) inBatches(ctx context.Context, remove func(*sql.Tx) (int64, error)) error {
+	for {
+		var deleted int64
+		err := s.inTransaction(ctx, func(tx *sql.Tx) error {
+			var err error
+			deleted, err = remove(tx)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		if deleted < int64(s.trimBatch) {
+			return nil
+		}
+	}
+}
+
+// programs returns the name of every program that ever stored a record.
+func (s *Storage) programs(ctx context.Context) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT program FROM totals")
+	if err != nil {
+		return nil, fmt.Errorf("read program names: %w", err)
+	}
+	defer rows.Close()
+
+	var names []string
+	for rows.Next() {
+		var name string
+		if err = rows.Scan(&name); err != nil {
+			return nil, fmt.Errorf("read program names: %w", err)
+		}
+		names = append(names, name)
+	}
+	return names, rows.Err()
 }
 
 // migrate brings the layout of an existing database from version to
@@ -221,10 +295,11 @@ func (s *Storage) Store(ctx context.Context, record storage.RunRecord) error {
 			return err
 		}
 
-		if err = s.deleteExpired(ctx, tx); err != nil {
+		if _, err = s.deleteExpired(ctx, tx); err != nil {
 			return err
 		}
-		return s.deleteExcessOf(ctx, tx, record.ProgramName)
+		_, err = s.deleteExcess(ctx, tx, record.ProgramName)
+		return err
 	})
 	if err != nil {
 		return fmt.Errorf("write run record to %s: %w", s.path, err)
@@ -234,55 +309,48 @@ func (s *Storage) Store(ctx context.Context, record storage.RunRecord) error {
 
 // deleteExpired applies the age limit to every program, because one that no
 // longer runs would otherwise keep its records forever. Each program's newest
-// record stays, because it holds the program's last exit.
-func (s *Storage) deleteExpired(ctx context.Context, tx *sql.Tx) error {
+// record stays, because it holds the program's last exit. It deletes at most one
+// batch, oldest first, and returns how many records it deleted.
+func (s *Storage) deleteExpired(ctx context.Context, tx *sql.Tx) (int64, error) {
 	if s.limits.MaxAge <= 0 {
-		return nil
+		return 0, nil
 	}
 	oldest := time.Now().Add(-s.limits.MaxAge).UnixNano()
-	_, err := tx.ExecContext(ctx, `
-		DELETE FROM run_records WHERE started_at + duration < ? AND id < (
-			SELECT max(id) FROM run_records AS newest WHERE newest.program = run_records.program
-		)`, oldest)
+	result, err := tx.ExecContext(ctx, `
+		DELETE FROM run_records WHERE id IN (
+			SELECT id FROM run_records AS expired
+			WHERE started_at + duration < ? AND id < (
+				SELECT max(id) FROM run_records AS newest WHERE newest.program = expired.program
+			)
+			ORDER BY started_at + duration LIMIT ?
+		)`, oldest, s.trimBatch)
 	if err != nil {
-		return fmt.Errorf("delete expired run records: %w", err)
+		return 0, fmt.Errorf("delete expired run records: %w", err)
 	}
-	return nil
+	return result.RowsAffected()
 }
 
-// deleteExcess applies the record limit to every program. The limit may have
-// been lowered since the database was last open.
-func (s *Storage) deleteExcess(ctx context.Context, tx *sql.Tx) error {
+// deleteExcess applies the record limit to one program. It deletes at most one
+// batch, the records stored first, and returns how many it deleted.
+func (s *Storage) deleteExcess(
+	ctx context.Context,
+	tx *sql.Tx,
+	programName string,
+) (int64, error) {
 	if s.limits.MaxRecordsPerProgram <= 0 {
-		return nil
+		return 0, nil
 	}
-	_, err := tx.ExecContext(ctx, `
+	result, err := tx.ExecContext(ctx, `
 		DELETE FROM run_records WHERE id IN (
-			SELECT id FROM (
-				SELECT id, row_number() OVER (
-					PARTITION BY program ORDER BY id DESC
-				) AS position FROM run_records
-			) WHERE position > ?
-		)`, s.limits.MaxRecordsPerProgram)
+			SELECT id FROM run_records WHERE program = ? AND id <= (
+				SELECT id FROM run_records WHERE program = ? ORDER BY id DESC LIMIT 1 OFFSET ?
+			)
+			ORDER BY id LIMIT ?
+		)`, programName, programName, s.limits.MaxRecordsPerProgram, s.trimBatch)
 	if err != nil {
-		return fmt.Errorf("delete excess run records: %w", err)
+		return 0, fmt.Errorf("delete excess run records: %w", err)
 	}
-	return nil
-}
-
-func (s *Storage) deleteExcessOf(ctx context.Context, tx *sql.Tx, programName string) error {
-	if s.limits.MaxRecordsPerProgram <= 0 {
-		return nil
-	}
-	_, err := tx.ExecContext(ctx, `
-		DELETE FROM run_records WHERE id IN (
-			SELECT id FROM run_records WHERE program = ?
-			ORDER BY id DESC LIMIT -1 OFFSET ?
-		)`, programName, s.limits.MaxRecordsPerProgram)
-	if err != nil {
-		return fmt.Errorf("delete excess run records: %w", err)
-	}
-	return nil
+	return result.RowsAffected()
 }
 
 // RecordsSince implements storage.Storage.
