@@ -21,13 +21,17 @@ import (
 	"github.com/GustavoCaso/meeseeks/pkg/storage"
 )
 
-// layoutVersion is stored in the database as its user_version. The first change
-// to the layout must raise it and migrate older databases (ADR-0023).
-const layoutVersion = 1
+// layoutVersion is stored in the database as its user_version. A change to the
+// layout must raise it and migrate older databases (ADR-0023).
+const layoutVersion = 2
 
 // applicationID marks a database as ours ("MEES" in ASCII). Other applications
 // also number their layouts from 1, so user_version cannot tell them apart.
 const applicationID = 0x4D454553
+
+// indexByProgram finds a program's records in the order they were stored,
+// because an index entry ends with the record's id. Layout 1 did not have it.
+const indexByProgram = "CREATE INDEX run_records_by_program ON run_records (program);"
 
 // layout creates an empty database. Times and durations are in nanoseconds.
 const layout = `
@@ -52,7 +56,8 @@ CREATE TABLE totals (
 	successful INTEGER NOT NULL,
 	failed     INTEGER NOT NULL,
 	retries    INTEGER NOT NULL
-);`
+);
+` + indexByProgram
 
 const recordColumns = `program, retry, started_at, duration, state, exit_code, interrupted,
 	cpu_time, peak_memory_bytes, peak_processes, peak_threads`
@@ -114,8 +119,8 @@ func (s *Storage) Close() error {
 	return s.db.Close()
 }
 
-// prepare creates the layout in an empty database, rejects one it does not
-// understand, and applies the limits.
+// prepare creates the layout in an empty database, migrates an older one, rejects
+// one it does not understand, and applies the limits.
 func (s *Storage) prepare(ctx context.Context) error {
 	return s.inTransaction(ctx, func(tx *sql.Tx) error {
 		var application, version, objects int
@@ -145,11 +150,14 @@ func (s *Storage) prepare(ctx context.Context) error {
 				"layout version %d was written by a newer meeseeks, this one understands up to %d",
 				version, layoutVersion,
 			)
-		case version != layoutVersion:
+		case version < 1:
 			return fmt.Errorf("unknown layout version %d", version)
 		}
 
 		if err := checkPages(ctx, tx); err != nil {
+			return err
+		}
+		if err := migrate(ctx, tx, version); err != nil {
 			return err
 		}
 
@@ -158,6 +166,18 @@ func (s *Storage) prepare(ctx context.Context) error {
 		}
 		return s.deleteExcess(ctx, tx)
 	})
+}
+
+// migrate brings the layout of an existing database from version to
+// layoutVersion. An empty database, version 0, was created with the current one.
+func migrate(ctx context.Context, tx *sql.Tx, version int) error {
+	if version != 1 {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, indexByProgram+"\nPRAGMA user_version = 2;"); err != nil {
+		return fmt.Errorf("migrate layout 1: %w", err)
+	}
+	return nil
 }
 
 // checkPages reads the whole database, because SQLite otherwise reports a damaged
@@ -236,7 +256,7 @@ func (s *Storage) deleteExcess(ctx context.Context, tx *sql.Tx) error {
 		DELETE FROM run_records WHERE id IN (
 			SELECT id FROM (
 				SELECT id, row_number() OVER (
-					PARTITION BY program ORDER BY started_at DESC, id DESC
+					PARTITION BY program ORDER BY id DESC
 				) AS position FROM run_records
 			) WHERE position > ?
 		)`, s.limits.MaxRecordsPerProgram)
@@ -253,7 +273,7 @@ func (s *Storage) deleteExcessOf(ctx context.Context, tx *sql.Tx, programName st
 	_, err := tx.ExecContext(ctx, `
 		DELETE FROM run_records WHERE id IN (
 			SELECT id FROM run_records WHERE program = ?
-			ORDER BY started_at DESC, id DESC LIMIT -1 OFFSET ?
+			ORDER BY id DESC LIMIT -1 OFFSET ?
 		)`, programName, s.limits.MaxRecordsPerProgram)
 	if err != nil {
 		return fmt.Errorf("delete excess run records: %w", err)
@@ -295,7 +315,7 @@ func (s *Storage) Summary(ctx context.Context, programName string) (storage.Summ
 
 	records, err := s.query(ctx,
 		"SELECT "+recordColumns+" FROM run_records WHERE program = ? "+
-			"ORDER BY started_at DESC, id DESC LIMIT 1", programName)
+			"ORDER BY id DESC LIMIT 1", programName)
 	if err != nil {
 		return storage.Summary{}, fmt.Errorf("read last run record from %s: %w", s.path, err)
 	}
