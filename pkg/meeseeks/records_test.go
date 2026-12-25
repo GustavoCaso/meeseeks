@@ -396,3 +396,183 @@ func TestMeeseek_DefaultStorageKeepsStatistics(t *testing.T) {
 		t.Fatal("last exit is missing")
 	}
 }
+
+// slowSummaries is a storage whose Summary reports each call and then waits for
+// release. It keeps the deadline of every call.
+type slowSummaries struct {
+	noopStorage
+
+	called   chan string
+	release  chan struct{}
+	released sync.Once
+
+	mu        sync.Mutex
+	deadlines []time.Time
+}
+
+func (s *slowSummaries) answer() {
+	s.released.Do(func() { close(s.release) })
+}
+
+func (s *slowSummaries) Summary(ctx context.Context, name string) (storage.Summary, error) {
+	deadline, _ := ctx.Deadline()
+	s.mu.Lock()
+	s.deadlines = append(s.deadlines, deadline)
+	s.mu.Unlock()
+
+	s.called <- name
+	select {
+	case <-s.release:
+		return storage.Summary{Totals: storage.Totals{Successful: 5}}, nil
+	case <-ctx.Done():
+		return storage.Summary{}, ctx.Err()
+	}
+}
+
+// reloadWithSlowStorage reloads a manager that has the program "kept" with two
+// more programs, and returns while the reload waits for the storage. done closes
+// when the reload ends.
+func reloadWithSlowStorage(t *testing.T) (Meeseek, *slowSummaries, <-chan struct{}) {
+	t.Helper()
+
+	store := &slowSummaries{called: make(chan string, 10), release: make(chan struct{})}
+	m := New()
+	manager, ok := m.(*meeseek)
+	if !ok {
+		t.Fatalf("New() = %T, want *meeseek", m)
+	}
+	shutdownOnCleanup(t, m)
+
+	delay := program.InitialDelay(time.Hour)
+	kept := program.New("kept", "echo", delay)
+	addProgram(t, m, kept)
+	manager.storage = store
+	manager.storageTimeout = time.Minute
+	t.Cleanup(store.answer) // Before the shutdown, which waits for the reload.
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.Reload(t.Context(), []program.Program{
+			kept, program.New("first", "echo", delay), program.New("second", "echo", delay),
+		}, time.Second)
+	}()
+	<-store.called
+	return m, store, done
+}
+
+func waitUntilClosed(t *testing.T, done <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatalf("%s did not finish", what)
+	}
+}
+
+func TestMeeseekReload_SlowStorageDoesNotBlockOtherPrograms(t *testing.T) {
+	t.Parallel()
+
+	m, store, reloaded := reloadWithSlowStorage(t)
+
+	used := make(chan struct{})
+	go func() {
+		defer close(used)
+		_ = m.Statistics()
+		if err := m.Run("kept"); err != nil {
+			t.Errorf("Run() error = %v", err)
+		}
+		if err := m.Stop("kept", time.Second); err != nil {
+			t.Errorf("Stop() error = %v", err)
+		}
+	}()
+	waitUntilClosed(t, used, "using a program during the reload")
+
+	store.answer()
+	waitUntilClosed(t, reloaded, "the reload")
+
+	requireCounts(t, statistic(t, m, "kept"), 1, 0, 0)
+	requireCounts(t, statistic(t, m, "first"), 5, 0, 0)
+	requireCounts(t, statistic(t, m, "second"), 5, 0, 0)
+
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if len(store.deadlines) != 2 || !store.deadlines[0].Equal(store.deadlines[1]) {
+		t.Fatalf("deadlines = %v, want one shared by both new programs", store.deadlines)
+	}
+}
+
+func TestMeeseekShutdown_WaitsForAReloadThatReadsTheStorage(t *testing.T) {
+	t.Parallel()
+
+	m, store, reloaded := reloadWithSlowStorage(t)
+
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		if err := m.Shutdown(5 * time.Second); err != nil {
+			t.Errorf("Shutdown() error = %v", err)
+		}
+	}()
+	select {
+	case <-stopped:
+		t.Error("Shutdown finished before the reload, which then starts programs")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	store.answer()
+	waitUntilClosed(t, reloaded, "the reload")
+	waitUntilClosed(t, stopped, "the shutdown")
+}
+
+func TestMeeseekShutdown_WaitsForAReloadThatStartsMeanwhile(t *testing.T) {
+	t.Parallel()
+
+	held := &heldShutdown{
+		Program: program.New("old", "echo"),
+		called:  make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	store := &slowSummaries{called: make(chan string, 10), release: make(chan struct{})}
+	m := New()
+	addProgram(t, m, held)
+	manager, ok := m.(*meeseek)
+	if !ok {
+		t.Fatalf("New() = %T, want *meeseek", m)
+	}
+	manager.storage = store
+	manager.storageTimeout = time.Minute
+	t.Cleanup(store.answer)
+
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		if err := m.Shutdown(5 * time.Second); err != nil {
+			t.Errorf("Shutdown() error = %v", err)
+		}
+	}()
+	<-held.called
+
+	// Keeps the held program, so that only Shutdown stops it.
+	reloaded := make(chan struct{})
+	go func() {
+		defer close(reloaded)
+		m.Reload(t.Context(), []program.Program{
+			program.New("old", "echo"), program.New("late", "echo"),
+		}, time.Second)
+	}()
+	<-store.called
+	close(held.release)
+
+	select {
+	case <-stopped:
+		t.Error("Shutdown finished before the reload, which then starts programs")
+	case <-time.After(100 * time.Millisecond):
+	}
+	store.answer()
+	waitUntilClosed(t, reloaded, "the reload")
+	waitUntilClosed(t, stopped, "the shutdown")
+	if state := statistic(t, m, "late").State; state != "finished" {
+		t.Errorf("late program is %s after Shutdown, want finished", state)
+	}
+}

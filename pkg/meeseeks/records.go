@@ -31,17 +31,38 @@ func (noopStorage) Summary(context.Context, string) (storage.Summary, error) {
 	return storage.Summary{}, nil
 }
 
-// storedSummary reads a program's stored summary. One that cannot be read
-// starts empty.
-func (m *meeseek) storedSummary(programName string) *storage.Summary {
+// unknownPrograms returns the names of the programs whose summary meeseek does
+// not hold yet.
+func (m *meeseek) unknownPrograms(programs map[string]program.Program) []string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	var names []string
+	for name := range programs {
+		if _, known := m.summaries[name]; !known {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// storedSummaries reads the stored summary of each program, all within one
+// storageTimeout. One that cannot be read starts empty. Callers must not hold
+// m.mu, which would hold up every program.
+func (m *meeseek) storedSummaries(programNames []string) map[string]*storage.Summary {
 	ctx, cancel := context.WithTimeout(context.Background(), m.storageTimeout)
 	defer cancel()
-	summary, err := m.storage.Summary(ctx, programName)
-	if err != nil {
-		m.warn("could not read earlier runs of program", programName, err)
-		return &storage.Summary{}
+
+	summaries := make(map[string]*storage.Summary, len(programNames))
+	for _, name := range programNames {
+		summary, err := m.storage.Summary(ctx, name)
+		if err != nil {
+			m.warn("could not read earlier runs of program", name, err)
+			summary = storage.Summary{}
+		}
+		summaries[name] = &summary
 	}
-	return &summary
+	return summaries
 }
 
 // record counts a completed run in its program's summary and stores it. A run

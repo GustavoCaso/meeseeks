@@ -37,9 +37,10 @@ type Meeseek interface {
 	// Statistics belong to a program's name, so a changed program keeps them, and
 	// a removed one gets them back when it is added again.
 	//
-	// This method prioritizes data integrity over operational availability by holding an exclusive
-	// lock for the entire reload duration. This means ALL other operations (Statistics, Status,
-	// AddProgram, etc.) are blocked until reload completes.
+	// It first reads the earlier runs of new programs from the storage, which blocks only other
+	// calls to Reload and Shutdown. After that, this method prioritizes data integrity over
+	// operational availability by holding an exclusive lock until the reload completes. This means
+	// ALL other operations (Statistics, Status, AddProgram, etc.) are blocked in the meantime.
 	//
 	// If an error happens while shutdown of previous programs we log the error but continue the reload process.
 	Reload(context.Context, []program.Program, time.Duration)
@@ -145,8 +146,12 @@ type meeseek struct {
 	executions   map[string]*executionTrack // execution tracking for each program
 	wg           *sync.WaitGroup
 	mu           sync.RWMutex
-	logger       logger.Logger
-	storage      storage.Storage
+	// reloadMu is held for a whole reload, including the part that reads the storage
+	// without mu. It keeps reloads in order, and makes Shutdown stop the programs of
+	// a reload that is reading. Lock it before mu.
+	reloadMu sync.Mutex
+	logger   logger.Logger
+	storage  storage.Storage
 	// summaries holds each program's totals and last record, by name. They are
 	// kept for removed programs, which get them back when added again.
 	summaries      map[string]*storage.Summary
@@ -180,7 +185,7 @@ func New(opts ...Option) Meeseek {
 func (m *meeseek) AddProgram(prog program.Program) error {
 	name := prog.Name()
 	// Read without m.mu, so a slow storage holds up only this call.
-	stored := m.storedSummary(name)
+	stored := m.storedSummaries([]string{name})[name]
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -222,11 +227,18 @@ func (m *meeseek) Reload(ctx context.Context, programs []program.Program, deadli
 		newPrograms[prog.Name()] = prog
 	}
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.reloadMu.Lock()
+	defer m.reloadMu.Unlock()
 
+	// Counted before the read, so a Shutdown in progress waits for this reload.
 	m.wg.Add(1)
 	defer m.wg.Done()
+
+	// Read without m.mu, so a slow storage does not hold up other programs.
+	stored := m.storedSummaries(m.unknownPrograms(newPrograms))
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
 
 	next := make(map[string]program.Program, len(newPrograms))
 	var replaced []program.Program
@@ -265,7 +277,7 @@ func (m *meeseek) Reload(ctx context.Context, programs []program.Program, deadli
 		next[name] = prog
 		m.executions[name] = &executionTrack{}
 		if _, known := m.summaries[name]; !known {
-			m.summaries[name] = m.storedSummary(name)
+			m.summaries[name] = stored[name]
 		}
 		added = append(added, prog)
 	}
@@ -423,10 +435,14 @@ func (m *meeseek) Statistics() map[string]Statistics {
 }
 
 func (m *meeseek) Shutdown(timeout time.Duration) error {
+	// Only until every launch is stopped: a reload that starts later must join the
+	// wait below, not start programs after Shutdown has returned.
+	m.reloadMu.Lock()
 	m.mu.Lock()
 	stopping := m.beginStopAllLocked()
 	programs := slices.Collect(maps.Values(m.programs))
 	m.mu.Unlock()
+	m.reloadMu.Unlock()
 
 	err := shutdownPrograms(programs, timeout)
 	cancelSupervisions(stopping)
