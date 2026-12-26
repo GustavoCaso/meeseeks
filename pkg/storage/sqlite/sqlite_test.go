@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -106,104 +105,20 @@ func damageSecondPage(t *testing.T, path string) {
 	}
 }
 
-// execute runs a statement on the database at path without opening it as a storage.
-func execute(t *testing.T, path, statement string) {
-	t.Helper()
-	db, err := sql.Open("sqlite", dataSource(path))
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	defer db.Close()
-	if _, err = db.ExecContext(t.Context(), statement); err != nil {
-		t.Fatalf("execute %q: %v", statement, err)
-	}
-}
-
-// layout1 is the layout as version 1 created it. Do not change it.
-const layout1 = `
-CREATE TABLE run_records (
-	id                INTEGER PRIMARY KEY,
-	program           TEXT    NOT NULL,
-	retry             INTEGER NOT NULL,
-	started_at        INTEGER NOT NULL,
-	duration          INTEGER NOT NULL,
-	state             TEXT    NOT NULL,
-	exit_code         INTEGER,
-	interrupted       INTEGER NOT NULL,
-	cpu_time          INTEGER NOT NULL,
-	peak_memory_bytes INTEGER NOT NULL,
-	peak_processes    INTEGER NOT NULL,
-	peak_threads      INTEGER NOT NULL
-);
-CREATE INDEX run_records_by_start ON run_records (program, started_at);
-CREATE INDEX run_records_by_end ON run_records (started_at + duration);
-CREATE TABLE totals (
-	program    TEXT    PRIMARY KEY,
-	successful INTEGER NOT NULL,
-	failed     INTEGER NOT NULL,
-	retries    INTEGER NOT NULL
-);
-PRAGMA application_id = 0x4D454553;
-PRAGMA user_version = 1;`
-
-func TestOpen_MigratesLayout1(t *testing.T) {
-	t.Parallel()
-
-	path := filepath.Join(t.TempDir(), "meeseeks.db")
-	execute(t, path, layout1+`
-		INSERT INTO run_records VALUES (1, 'job', 0, 1000, 5, 'finished', 0, 0, 0, 0, 0, 0);
-		INSERT INTO totals VALUES ('job', 3, 2, 1);`)
-
-	// The second open finds the current layout.
-	for range 2 {
-		db := openForTest(t, path, storage.Limits{})
-		summary, err := db.Summary(t.Context(), "job")
-		if err != nil {
-			t.Fatalf("Summary() error = %v", err)
-		}
-		want := storage.Totals{Successful: 3, Failed: 2, Retries: 1}
-		if summary.Totals != want || summary.Last == nil {
-			t.Fatalf("Summary() = %+v, want totals %+v and a last record", summary, want)
-		}
-
-		// Both a new and a migrated database must have the same objects.
-		created := openForTest(t, filepath.Join(t.TempDir(), "new.db"), storage.Limits{})
-		if got, wantSchema := schema(t, db), schema(t, created); !slices.Equal(got, wantSchema) {
-			t.Fatalf("migrated schema = %q, want %q", got, wantSchema)
-		}
-		if err = db.Close(); err != nil {
-			t.Fatalf("Close() error = %v", err)
-		}
-	}
-}
-
-// schema returns the layout version and the statement of every table and index.
-func schema(t *testing.T, s *Storage) []string {
-	t.Helper()
-
-	rows, err := s.db.QueryContext(t.Context(), `
-		SELECT user_version FROM pragma_user_version
-		UNION ALL SELECT * FROM (SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name)`)
-	if err != nil {
-		t.Fatalf("read schema: %v", err)
-	}
-	defer rows.Close()
-	var statements []string
-	for rows.Next() {
-		var statement string
-		if err = rows.Scan(&statement); err != nil {
-			t.Fatalf("read schema: %v", err)
-		}
-		statements = append(statements, statement)
-	}
-	if err = rows.Err(); err != nil {
-		t.Fatalf("read schema: %v", err)
-	}
-	return statements
-}
-
 func TestOpen_RejectsWhatItDoesNotUnderstand(t *testing.T) {
 	t.Parallel()
+
+	execute := func(t *testing.T, path, statement string) {
+		t.Helper()
+		db, err := sql.Open("sqlite", dataSource(path))
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		defer db.Close()
+		if _, err = db.ExecContext(t.Context(), statement); err != nil {
+			t.Fatalf("execute %q: %v", statement, err)
+		}
+	}
 
 	tests := []struct {
 		name    string
@@ -214,9 +129,9 @@ func TestOpen_RejectsWhatItDoesNotUnderstand(t *testing.T) {
 			name: "newer layout",
 			prepare: func(t *testing.T, path string) {
 				_ = openForTest(t, path, storage.Limits{}).Close()
-				execute(t, path, "PRAGMA user_version = 3")
+				execute(t, path, "PRAGMA user_version = 2")
 			},
-			want: "layout version 3 was written by a newer meeseeks",
+			want: "layout version 2 was written by a newer meeseeks",
 		},
 		{
 			name: "another application's database",
