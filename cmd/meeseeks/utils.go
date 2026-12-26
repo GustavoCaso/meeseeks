@@ -123,6 +123,11 @@ func formatStatisticsAsTable(data any, programName string) error {
 			interval = stats.Interval
 		}
 
+		lastRunAt := "-"
+		if stats.LastRunAt != "" {
+			lastRunAt = stats.LastRunAt
+		}
+
 		fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%d\t%d\t%s\t%s\t%s\n",
 			truncateString(stats.ProgramName, 20),
 			stats.State,
@@ -131,7 +136,7 @@ func formatStatisticsAsTable(data any, programName string) error {
 			stats.Failed,
 			stats.Retries,
 			truncateString(interval, 10),
-			stats.LastRunAt,
+			lastRunAt,
 			stats.NextRunAt,
 		)
 	}
