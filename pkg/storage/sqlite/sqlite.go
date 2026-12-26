@@ -30,6 +30,8 @@ const layoutVersion = 1
 const applicationID = 0x4D454553
 
 // layout creates an empty database. Times and durations are in nanoseconds.
+// run_records_by_program finds a program's records in the order they were stored,
+// because an index entry ends with the record's id.
 const layout = `
 CREATE TABLE run_records (
 	id                INTEGER PRIMARY KEY,
@@ -45,6 +47,7 @@ CREATE TABLE run_records (
 	peak_processes    INTEGER NOT NULL,
 	peak_threads      INTEGER NOT NULL
 );
+CREATE INDEX run_records_by_program ON run_records (program);
 CREATE INDEX run_records_by_start ON run_records (program, started_at);
 CREATE INDEX run_records_by_end ON run_records (started_at + duration);
 CREATE TABLE totals (
@@ -236,7 +239,7 @@ func (s *Storage) deleteExcess(ctx context.Context, tx *sql.Tx) error {
 		DELETE FROM run_records WHERE id IN (
 			SELECT id FROM (
 				SELECT id, row_number() OVER (
-					PARTITION BY program ORDER BY started_at DESC, id DESC
+					PARTITION BY program ORDER BY id DESC
 				) AS position FROM run_records
 			) WHERE position > ?
 		)`, s.limits.MaxRecordsPerProgram)
@@ -253,7 +256,7 @@ func (s *Storage) deleteExcessOf(ctx context.Context, tx *sql.Tx, programName st
 	_, err := tx.ExecContext(ctx, `
 		DELETE FROM run_records WHERE id IN (
 			SELECT id FROM run_records WHERE program = ?
-			ORDER BY started_at DESC, id DESC LIMIT -1 OFFSET ?
+			ORDER BY id DESC LIMIT -1 OFFSET ?
 		)`, programName, s.limits.MaxRecordsPerProgram)
 	if err != nil {
 		return fmt.Errorf("delete excess run records: %w", err)
@@ -295,7 +298,7 @@ func (s *Storage) Summary(ctx context.Context, programName string) (storage.Summ
 
 	records, err := s.query(ctx,
 		"SELECT "+recordColumns+" FROM run_records WHERE program = ? "+
-			"ORDER BY started_at DESC, id DESC LIMIT 1", programName)
+			"ORDER BY id DESC LIMIT 1", programName)
 	if err != nil {
 		return storage.Summary{}, fmt.Errorf("read last run record from %s: %w", s.path, err)
 	}
