@@ -1402,57 +1402,69 @@ func TestMeeseekReload(t *testing.T) {
 	}
 }
 
+// heldShutdown is a program whose Shutdown reports that it was called and then
+// waits for release.
+type heldShutdown struct {
+	program.Program
+
+	called  chan struct{}
+	release chan struct{}
+}
+
+func (p *heldShutdown) Shutdown(timeout time.Duration) error {
+	close(p.called)
+	<-p.release
+	return p.Program.Shutdown(timeout)
+}
+
 func TestMeeseekReload_BlockingOperations(t *testing.T) {
 	t.Parallel()
-	interval50ms := 50 * time.Millisecond
-	initialPrograms := []program.Program{
-		program.New("long-runner", "sleep", program.Args("2"), program.Interval(interval50ms)),
-	}
-	reloadPrograms := []program.Program{
-		program.New("new-prog", "echo", program.Args("hello")),
-	}
 
+	replaced := &heldShutdown{
+		Program: program.New("old", "echo"),
+		called:  make(chan struct{}),
+		release: make(chan struct{}),
+	}
 	m := New()
-	ctx := t.Context()
-
-	for _, p := range initialPrograms {
-		err := m.AddProgram(p)
-		if err != nil {
-			t.Fatalf("Failed to add initial program: %v", err)
-		}
+	if err := m.AddProgram(replaced); err != nil {
+		t.Fatalf("Failed to add initial program: %v", err)
 	}
 
-	m.Start(ctx)
-	time.Sleep(200 * time.Millisecond) // Let programs execute
-
-	reloadCalled := make(chan bool, 1)
-	reloadDone := make(chan bool, 1)
-	statsDone := make(chan bool, 1)
-
+	reloadDone := make(chan struct{})
 	go func() {
-		reloadCalled <- true
-		m.Reload(ctx, reloadPrograms, 2*time.Second)
-		reloadDone <- true
+		defer close(reloadDone)
+		m.Reload(t.Context(), []program.Program{program.New("new", "echo")}, 2*time.Second)
 	}()
+	// Reload shuts down replaced programs while it holds the lock.
+	<-replaced.called
 
-	<-reloadCalled
-
-	go func() {
-		_ = m.Statistics()
-		statsDone <- true
-	}()
+	statsDone := make(chan map[string]Statistics, 1)
+	go func() { statsDone <- m.Statistics() }()
 
 	select {
 	case <-statsDone:
-		t.Fatal("Statistics should be blocked and not complete before reload")
-	case <-reloadDone:
-		// Reload finished first (expected)
-	case <-time.After(4 * time.Second):
-		t.Fatal("Test timed out")
+		t.Error("Statistics should be blocked and not complete before reload")
+		statsDone <- nil
+	case <-time.After(100 * time.Millisecond):
 	}
 
-	err := m.Shutdown(1 * time.Second)
-	if err != nil {
+	close(replaced.release)
+	timeout := time.After(10 * time.Second)
+	select {
+	case <-reloadDone:
+	case <-timeout:
+		t.Fatal("Reload did not finish")
+	}
+	select {
+	case stats := <-statsDone:
+		if _, ok := stats["new"]; !ok && !t.Failed() {
+			t.Errorf("Statistics after the reload = %v, want the new program", stats)
+		}
+	case <-timeout:
+		t.Fatal("Statistics did not finish after the reload")
+	}
+
+	if err := m.Shutdown(1 * time.Second); err != nil {
 		t.Fatalf("Shutdown failed: %v", err)
 	}
 }
