@@ -267,19 +267,26 @@ func (s *Storage) RecordsSince(
 	programName string,
 	since time.Time,
 ) ([]storage.RunRecord, error) {
-	// The zero time is out of range for UnixNano.
-	from := int64(math.MinInt64)
-	if !since.IsZero() {
-		from = since.UnixNano()
-	}
-
 	records, err := s.query(ctx,
 		"SELECT "+recordColumns+" FROM run_records WHERE program = ? AND started_at >= ? "+
-			"ORDER BY started_at, id", programName, from)
+			"ORDER BY started_at, id", programName, clampedUnixNano(since))
 	if err != nil {
 		return nil, fmt.Errorf("read run records from %s: %w", s.path, err)
 	}
 	return records, nil
+}
+
+// clampedUnixNano returns t in nanoseconds, or the nearest int64 for a time that
+// UnixNano cannot represent, such as the zero time.
+func clampedUnixNano(t time.Time) int64 {
+	switch {
+	case t.Before(time.Unix(0, math.MinInt64)):
+		return math.MinInt64
+	case t.After(time.Unix(0, math.MaxInt64)):
+		return math.MaxInt64
+	default:
+		return t.UnixNano()
+	}
 }
 
 // Summary implements storage.Storage.
