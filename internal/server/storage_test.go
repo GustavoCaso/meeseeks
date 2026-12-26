@@ -156,6 +156,27 @@ func TestServer_RunsProgramsWithoutItsDatabase(t *testing.T) {
 	}
 }
 
+func TestServer_KeepsADatabaseItMayNotAccessInPlace(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may write to every file")
+	}
+	dir := shortTempDir(t)
+	path := filepath.Join(dir, "meeseeks.db")
+	if err := os.WriteFile(path, nil, 0400); err != nil {
+		t.Fatalf("write database: %v", err)
+	}
+
+	log, logged := captureLog(t)
+	s := startStorageServer(t, dir, quickJob+sqliteBlock, log)
+	waitForJob(t, s, func(s meeseeks.Statistics) bool { return s.Successful == 1 })
+
+	output := logged()
+	if !strings.Contains(output, "leave the file in place") ||
+		strings.Contains(output, "move the file aside") {
+		t.Fatalf("log advises to abandon a healthy database:\n%s", output)
+	}
+}
+
 func TestServer_RecordsTheLastRunBeforeClosingTheDatabase(t *testing.T) {
 	dir := shortTempDir(t)
 	first := startStorageServer(t, dir, longJob+sqliteBlock, logger.New())
