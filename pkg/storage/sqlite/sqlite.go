@@ -216,13 +216,17 @@ func (s *Storage) Store(ctx context.Context, record storage.RunRecord) error {
 }
 
 // deleteExpired applies the age limit to every program, because one that no
-// longer runs would otherwise keep its records forever.
+// longer runs would otherwise keep its records forever. Each program's newest
+// record stays, because it holds the program's last exit.
 func (s *Storage) deleteExpired(ctx context.Context, tx *sql.Tx) error {
 	if s.limits.MaxAge <= 0 {
 		return nil
 	}
 	oldest := time.Now().Add(-s.limits.MaxAge).UnixNano()
-	_, err := tx.ExecContext(ctx, "DELETE FROM run_records WHERE started_at + duration < ?", oldest)
+	_, err := tx.ExecContext(ctx, `
+		DELETE FROM run_records WHERE started_at + duration < ? AND id < (
+			SELECT max(id) FROM run_records AS newest WHERE newest.program = run_records.program
+		)`, oldest)
 	if err != nil {
 		return fmt.Errorf("delete expired run records: %w", err)
 	}
