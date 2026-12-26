@@ -49,7 +49,7 @@ The project uses a Makefile for common development tasks:
 
 4. **SQLite storage** (`pkg/storage/sqlite/`) - Public `Storage` that survives restarts:
    - Only `internal/server` imports it. The desktop app must not link the driver, so it and other clients import `internal/api`, never `internal/server`
-   - Raise `layoutVersion` and add a migration with every layout change (ADR-0023)
+   - Raise `layoutVersion` and add a migration with the first layout change (ADR-0023)
 
 5. **Logger Package** (`pkg/logger/`) - Public logging interface:
    - `Logger` interface - Defines the logging contract for Meeseeks
