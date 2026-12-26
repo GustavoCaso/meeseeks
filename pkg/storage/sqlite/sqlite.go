@@ -21,19 +21,17 @@ import (
 	"github.com/GustavoCaso/meeseeks/pkg/storage"
 )
 
-// layoutVersion is stored in the database as its user_version. A change to the
-// layout must raise it and migrate older databases (ADR-0023).
-const layoutVersion = 2
+// layoutVersion is stored in the database as its user_version. The first change
+// to the layout must raise it and migrate older databases (ADR-0023).
+const layoutVersion = 1
 
 // applicationID marks a database as ours ("MEES" in ASCII). Other applications
 // also number their layouts from 1, so user_version cannot tell them apart.
 const applicationID = 0x4D454553
 
-// indexByProgram finds a program's records in the order they were stored,
-// because an index entry ends with the record's id. Layout 1 did not have it.
-const indexByProgram = "CREATE INDEX run_records_by_program ON run_records (program);"
-
 // layout creates an empty database. Times and durations are in nanoseconds.
+// run_records_by_program finds a program's records in the order they were stored,
+// because an index entry ends with the record's id.
 const layout = `
 CREATE TABLE run_records (
 	id                INTEGER PRIMARY KEY,
@@ -49,6 +47,7 @@ CREATE TABLE run_records (
 	peak_processes    INTEGER NOT NULL,
 	peak_threads      INTEGER NOT NULL
 );
+CREATE INDEX run_records_by_program ON run_records (program);
 CREATE INDEX run_records_by_start ON run_records (program, started_at);
 CREATE INDEX run_records_by_end ON run_records (started_at + duration);
 CREATE TABLE totals (
@@ -56,8 +55,7 @@ CREATE TABLE totals (
 	successful INTEGER NOT NULL,
 	failed     INTEGER NOT NULL,
 	retries    INTEGER NOT NULL
-);
-` + indexByProgram
+);`
 
 // trimBatch is how many records one transaction deletes at most, so that neither
 // an open nor a Store has to finish a large backlog within its deadline.
@@ -130,8 +128,8 @@ func (s *Storage) Close() error {
 	return s.db.Close()
 }
 
-// prepare creates the layout in an empty database, migrates an older one, and
-// rejects one it does not understand.
+// prepare creates the layout in an empty database, and rejects one it does not
+// understand.
 func (s *Storage) prepare(ctx context.Context) error {
 	return s.inTransaction(ctx, func(tx *sql.Tx) error {
 		var application, version, objects int
@@ -161,14 +159,11 @@ func (s *Storage) prepare(ctx context.Context) error {
 				"layout version %d was written by a newer meeseeks, this one understands up to %d",
 				version, layoutVersion,
 			)
-		case version < 1:
+		case version != layoutVersion:
 			return fmt.Errorf("unknown layout version %d", version)
 		}
 
-		if err := checkPages(ctx, tx); err != nil {
-			return err
-		}
-		return migrate(ctx, tx, version)
+		return checkPages(ctx, tx)
 	})
 }
 
@@ -240,18 +235,6 @@ func (s *Storage) programs(ctx context.Context) ([]string, error) {
 		names = append(names, name)
 	}
 	return names, rows.Err()
-}
-
-// migrate brings the layout of an existing database from version to
-// layoutVersion. An empty database, version 0, was created with the current one.
-func migrate(ctx context.Context, tx *sql.Tx, version int) error {
-	if version != 1 {
-		return nil
-	}
-	if _, err := tx.ExecContext(ctx, indexByProgram+"\nPRAGMA user_version = 2;"); err != nil {
-		return fmt.Errorf("migrate layout 1: %w", err)
-	}
-	return nil
 }
 
 // checkPages reads the whole database, because SQLite otherwise reports a damaged
