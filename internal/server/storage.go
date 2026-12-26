@@ -15,8 +15,9 @@ import (
 // socket, so the instance lock covers it too.
 const databaseName = "meeseeks.db"
 
-// databaseOpenTimeout bounds opening the database, which also deletes expired
-// records. It stays below the minute that a detached start waits for the daemon.
+// databaseOpenTimeout bounds opening the database, which also deletes records past
+// the limits. Records it has no time to delete are left for later. It stays below
+// the minute that a detached start waits for the daemon.
 const databaseOpenTimeout = 30 * time.Second
 
 // openStorage returns the configured storage and how to close it. Losing the
