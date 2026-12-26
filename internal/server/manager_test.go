@@ -78,8 +78,13 @@ func TestServer_StartAfterStopUsesTheReloadedConfig(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = s.Stop() })
 
-	stats := s.meeseeks.Statistics()
-	if _, ok := stats["other"]; !ok || len(stats) != 1 {
-		t.Fatalf("programs after the second Start = %v, want only the reloaded one", stats)
+	// Through a client, because the server must also serve again.
+	resp, err = api.NewClient(s.sockPath).Statistics(t.Context(), "")
+	if err != nil || !resp.Success {
+		t.Fatalf("Statistics() after the second Start = %+v, %v", resp, err)
+	}
+	stats, ok := resp.Data.(map[string]any)
+	if _, reloaded := stats["other"]; !ok || !reloaded || len(stats) != 1 {
+		t.Fatalf("programs after the second Start = %v, want only the reloaded one", resp.Data)
 	}
 }
