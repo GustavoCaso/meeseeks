@@ -148,6 +148,8 @@ func AssertStorageLogic(t *testing.T, open func(*testing.T, Limits) Storage) {
 	t.Run("deletes the records of runs that ended before the age limit", func(t *testing.T) {
 		storage := open(t, Limits{MaxAge: time.Hour})
 		expired := successfulRun("job", time.Now().Add(-3*time.Hour))
+		// Long enough to look unexpired if its unit differed from the start time's.
+		expired.Duration = time.Minute
 		long := successfulRun("server", time.Now().Add(-3*time.Hour))
 		long.Duration = 3 * time.Hour
 		store(t, storage, expired, successfulRun("job", time.Now()), long)

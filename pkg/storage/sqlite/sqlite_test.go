@@ -109,6 +109,22 @@ func storeRuns(t *testing.T, s *Storage, programName string, first time.Time, co
 	}
 }
 
+func TestOpen_CreatesTablesThatRejectWrongTypes(t *testing.T) {
+	t.Parallel()
+
+	db := openForTest(t, filepath.Join(t.TempDir(), "meeseeks.db"), storage.Limits{})
+	storeRuns(t, db, "job", time.Now(), 1)
+
+	for _, statement := range []string{
+		"UPDATE run_records SET started_at = 'today'",
+		"UPDATE totals SET successful = 'many'",
+	} {
+		if _, err := db.db.ExecContext(t.Context(), statement); err == nil {
+			t.Errorf("%s succeeded, want an error", statement)
+		}
+	}
+}
+
 func requireRecords(t *testing.T, s *Storage, programName string, want int) {
 	t.Helper()
 	records, err := s.RecordsSince(t.Context(), programName, time.Time{})
