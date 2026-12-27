@@ -464,12 +464,16 @@ func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.warnIfStorageChanged(cfg)
-	s.cfg.Store(cfg)
 
 	// Reloading can outlast the server's write timeout while kill_grace runs.
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 
-	s.meeseeks.Reload(context.Background(), programs, duration)
+	if err = s.meeseeks.Reload(context.Background(), programs, duration); err != nil {
+		handleResponse(w, api.Response{Success: false, Error: err.Error()})
+		return
+	}
+	s.cfg.Store(cfg)
+
 	resp := api.Response{Success: true, Data: "meeseek configuration reloaded!"}
 	handleResponse(w, resp)
 }
