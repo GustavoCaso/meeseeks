@@ -527,7 +527,7 @@ The daemon keeps a run record of every completed run: when it started, how long 
 - Records belong to the program's name, so they survive a change to its configuration. Records of a removed program are kept but not shown, and return if you add the program back.
 - Run records do not affect schedules: an interval program still runs once when the daemon starts.
 - Changing `storage` takes a daemon restart: `meeseeks exit`, then `meeseeks start -d`. `reload` only logs a warning.
-- If the database cannot be opened, for example because it is corrupted or was written by a newer meeseeks, the daemon logs an error, keeps running your programs, and keeps records in memory until it is restarted. To fix it, run `meeseeks exit`, move `meeseeks.db` aside, and start meeseeks again. If writing a record fails, that record is lost and a warning is logged.
+- If the database cannot be opened, for example because it is corrupted or was written by a newer meeseeks, the daemon logs an error, keeps running your programs, and keeps records in memory until it is restarted. To fix it, run `meeseeks exit`, move `meeseeks.db` aside, and start meeseeks again. If another program holds a lock on the database or meeseeks may not access it, leave the file in place: release the lock or fix the access, run `meeseeks exit`, and start meeseeks again. If writing a record fails, that record is lost and a warning is logged.
 
 ### Buffer Size Limits
 
