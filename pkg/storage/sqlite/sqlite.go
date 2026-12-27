@@ -15,7 +15,8 @@ import (
 	"strings"
 	"time"
 
-	_ "modernc.org/sqlite" // Registers the "sqlite" driver.
+	"modernc.org/sqlite" // Registers the "sqlite" driver.
+	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/GustavoCaso/meeseeks/pkg/program"
 	"github.com/GustavoCaso/meeseeks/pkg/storage"
@@ -57,6 +58,11 @@ CREATE TABLE totals (
 	retries    INTEGER NOT NULL
 );`
 
+// ErrUnusable is wrapped by the error of Open if the file's content cannot be
+// used: it is damaged, or another application or a newer meeseeks wrote it. After
+// any other error, such as a lock or missing access, the file may be healthy.
+var ErrUnusable = errors.New("unusable database")
+
 const recordColumns = `program, retry, started_at, duration, state, exit_code, interrupted,
 	cpu_time, peak_memory_bytes, peak_processes, peak_threads`
 
@@ -95,9 +101,22 @@ func Open(ctx context.Context, path string, limits storage.Limits) (*Storage, er
 	s := &Storage{db: db, path: path, limits: limits}
 	if err = s.prepare(ctx); err != nil {
 		_ = db.Close()
+		if isDamaged(err) {
+			err = fmt.Errorf("%w: %w", ErrUnusable, err)
+		}
 		return nil, fmt.Errorf("open database %s: %w", path, err)
 	}
 	return s, nil
+}
+
+// isDamaged reports whether SQLite found that the file's content is not valid.
+func isDamaged(err error) bool {
+	var sqliteErr *sqlite.Error
+	if !errors.As(err, &sqliteErr) {
+		return false
+	}
+	code := sqliteErr.Code() & 0xff // The low byte is the primary result code.
+	return code == sqlite3.SQLITE_CORRUPT || code == sqlite3.SQLITE_NOTADB
 }
 
 // dataSource returns path as a URI, because the driver and SQLite give "?", "#"
@@ -142,14 +161,16 @@ func (s *Storage) prepare(ctx context.Context) error {
 				return fmt.Errorf("create layout: %w", err)
 			}
 		case application != applicationID:
-			return errors.New("not a meeseeks database")
+			return fmt.Errorf("%w: not a meeseeks database", ErrUnusable)
 		case version > layoutVersion:
 			return fmt.Errorf(
-				"layout version %d was written by a newer meeseeks, this one understands up to %d",
-				version, layoutVersion,
+				"%w: layout version %d was written by a newer meeseeks, this one understands up to %d",
+				ErrUnusable,
+				version,
+				layoutVersion,
 			)
 		case version != layoutVersion:
-			return fmt.Errorf("unknown layout version %d", version)
+			return fmt.Errorf("%w: unknown layout version %d", ErrUnusable, version)
 		}
 
 		if err := checkPages(ctx, tx); err != nil {
@@ -169,10 +190,10 @@ func (s *Storage) prepare(ctx context.Context) error {
 func checkPages(ctx context.Context, tx *sql.Tx) error {
 	var result string
 	if err := tx.QueryRowContext(ctx, "PRAGMA quick_check(1)").Scan(&result); err != nil {
-		return fmt.Errorf("database is damaged: %w", err)
+		return fmt.Errorf("check database: %w", err)
 	}
 	if result != "ok" {
-		return fmt.Errorf("database is damaged: %s", result)
+		return fmt.Errorf("%w: database is damaged: %s", ErrUnusable, result)
 	}
 	return nil
 }
