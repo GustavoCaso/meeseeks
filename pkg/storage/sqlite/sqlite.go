@@ -165,7 +165,9 @@ func (s *Storage) prepare(ctx context.Context) error {
 		case version > layoutVersion:
 			return fmt.Errorf(
 				"%w: layout version %d was written by a newer meeseeks, this one understands up to %d",
-				ErrUnusable, version, layoutVersion,
+				ErrUnusable,
+				version,
+				layoutVersion,
 			)
 		case version != layoutVersion:
 			return fmt.Errorf("%w: unknown layout version %d", ErrUnusable, version)
