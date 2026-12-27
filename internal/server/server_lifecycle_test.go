@@ -143,6 +143,7 @@ func startServerWithShortTimeouts(t *testing.T, programConfig string) *Server {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	s.server = s.newHTTPServer()
 	s.server.ReadTimeout = 200 * time.Millisecond
 	s.server.WriteTimeout = 200 * time.Millisecond
 

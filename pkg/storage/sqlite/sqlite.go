@@ -15,7 +15,8 @@ import (
 	"strings"
 	"time"
 
-	_ "modernc.org/sqlite" // Registers the "sqlite" driver.
+	"modernc.org/sqlite" // Registers the "sqlite" driver.
+	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/GustavoCaso/meeseeks/pkg/program"
 	"github.com/GustavoCaso/meeseeks/pkg/storage"
@@ -30,6 +31,8 @@ const layoutVersion = 1
 const applicationID = 0x4D454553
 
 // layout creates an empty database. Times and durations are in nanoseconds.
+// run_records_by_program finds a program's records in the order they were stored,
+// because an index entry ends with the record's id.
 const layout = `
 CREATE TABLE run_records (
 	id                INTEGER PRIMARY KEY,
@@ -45,6 +48,7 @@ CREATE TABLE run_records (
 	peak_processes    INTEGER NOT NULL,
 	peak_threads      INTEGER NOT NULL
 );
+CREATE INDEX run_records_by_program ON run_records (program);
 CREATE INDEX run_records_by_start ON run_records (program, started_at);
 CREATE INDEX run_records_by_end ON run_records (started_at + duration);
 CREATE TABLE totals (
@@ -54,19 +58,31 @@ CREATE TABLE totals (
 	retries    INTEGER NOT NULL
 );`
 
+// trimBatch is how many records one transaction deletes at most, so that neither
+// an open nor a Store has to finish a large backlog within its deadline.
+const trimBatch = 10_000
+
+// ErrUnusable is wrapped by the error of Open if the file's content cannot be
+// used: it is damaged, or another application or a newer meeseeks wrote it. After
+// any other error, such as a lock or missing access, the file may be healthy.
+var ErrUnusable = errors.New("unusable database")
+
 const recordColumns = `program, retry, started_at, duration, state, exit_code, interrupted,
 	cpu_time, peak_memory_bytes, peak_processes, peak_threads`
 
 // Storage is a storage.Storage backed by one SQLite database file.
 type Storage struct {
-	db     *sql.DB
-	path   string
-	limits storage.Limits
+	db        *sql.DB
+	path      string
+	limits    storage.Limits
+	trimBatch int
 }
 
 // Open opens the database at path, creating it if it does not exist, and deletes
-// the records that limits no longer allow. The directory must exist. Only one
-// process may use a database at a time. Close the storage after its last use.
+// the records that limits no longer allow. If ctx reaches its deadline while it
+// deletes them, it still succeeds, and each Store deletes some of the rest. The
+// directory must exist. Only one process may use a database at a time. Close the
+// storage after its last use.
 func Open(ctx context.Context, path string, limits storage.Limits) (*Storage, error) {
 	path, err := filepath.Abs(path)
 	if err != nil {
@@ -89,12 +105,29 @@ func Open(ctx context.Context, path string, limits storage.Limits) (*Storage, er
 	// SQLite allows one writer, and a second connection would only wait for it.
 	db.SetMaxOpenConns(1)
 
-	s := &Storage{db: db, path: path, limits: limits}
-	if err = s.prepare(ctx); err != nil {
+	s := &Storage{db: db, path: path, limits: limits, trimBatch: trimBatch}
+	err = s.prepare(ctx)
+	if err == nil {
+		err = s.trim(ctx)
+	}
+	if err != nil {
 		_ = db.Close()
+		if isDamaged(err) {
+			err = fmt.Errorf("%w: %w", ErrUnusable, err)
+		}
 		return nil, fmt.Errorf("open database %s: %w", path, err)
 	}
 	return s, nil
+}
+
+// isDamaged reports whether SQLite found that the file's content is not valid.
+func isDamaged(err error) bool {
+	var sqliteErr *sqlite.Error
+	if !errors.As(err, &sqliteErr) {
+		return false
+	}
+	code := sqliteErr.Code() & 0xff // The low byte is the primary result code.
+	return code == sqlite3.SQLITE_CORRUPT || code == sqlite3.SQLITE_NOTADB
 }
 
 // dataSource returns path as a URI, because the driver and SQLite give "?", "#"
@@ -114,8 +147,8 @@ func (s *Storage) Close() error {
 	return s.db.Close()
 }
 
-// prepare creates the layout in an empty database, rejects one it does not
-// understand, and applies the limits.
+// prepare creates the layout in an empty database, and rejects one it does not
+// understand.
 func (s *Storage) prepare(ctx context.Context) error {
 	return s.inTransaction(ctx, func(tx *sql.Tx) error {
 		var application, version, objects int
@@ -139,25 +172,90 @@ func (s *Storage) prepare(ctx context.Context) error {
 				return fmt.Errorf("create layout: %w", err)
 			}
 		case application != applicationID:
-			return errors.New("not a meeseeks database")
+			return fmt.Errorf("%w: not a meeseeks database", ErrUnusable)
 		case version > layoutVersion:
 			return fmt.Errorf(
-				"layout version %d was written by a newer meeseeks, this one understands up to %d",
-				version, layoutVersion,
+				"%w: layout version %d was written by a newer meeseeks, this one understands up to %d",
+				ErrUnusable,
+				version,
+				layoutVersion,
 			)
 		case version != layoutVersion:
-			return fmt.Errorf("unknown layout version %d", version)
+			return fmt.Errorf("%w: unknown layout version %d", ErrUnusable, version)
 		}
 
-		if err := checkPages(ctx, tx); err != nil {
-			return err
-		}
-
-		if err := s.deleteExpired(ctx, tx); err != nil {
-			return err
-		}
-		return s.deleteExcess(ctx, tx)
+		return checkPages(ctx, tx)
 	})
+}
+
+// trim applies the limits to every program. The record limit may have been
+// lowered since the database was last open. Each batch is committed, so running
+// out of time keeps the progress and is not an error.
+func (s *Storage) trim(ctx context.Context) error {
+	err := s.inBatches(ctx, func(tx *sql.Tx) (int64, error) {
+		return s.deleteExpired(ctx, tx)
+	})
+	if err == nil {
+		err = s.trimExcess(ctx)
+	}
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return nil
+	}
+	return err
+}
+
+func (s *Storage) trimExcess(ctx context.Context) error {
+	programs, err := s.programs(ctx)
+	if err != nil {
+		return err
+	}
+	for _, programName := range programs {
+		err = s.inBatches(ctx, func(tx *sql.Tx) (int64, error) {
+			return s.deleteExcess(ctx, tx, programName)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// inBatches repeats remove, each time in a transaction of its own, until it
+// deletes less than a full batch.
+func (s *Storage) inBatches(ctx context.Context, remove func(*sql.Tx) (int64, error)) error {
+	for {
+		var deleted int64
+		err := s.inTransaction(ctx, func(tx *sql.Tx) error {
+			var err error
+			deleted, err = remove(tx)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		if deleted < int64(s.trimBatch) {
+			return nil
+		}
+	}
+}
+
+// programs returns the name of every program that ever stored a record.
+func (s *Storage) programs(ctx context.Context) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT program FROM totals")
+	if err != nil {
+		return nil, fmt.Errorf("read program names: %w", err)
+	}
+	defer rows.Close()
+
+	var names []string
+	for rows.Next() {
+		var name string
+		if err = rows.Scan(&name); err != nil {
+			return nil, fmt.Errorf("read program names: %w", err)
+		}
+		names = append(names, name)
+	}
+	return names, rows.Err()
 }
 
 // checkPages reads the whole database, because SQLite otherwise reports a damaged
@@ -166,10 +264,10 @@ func (s *Storage) prepare(ctx context.Context) error {
 func checkPages(ctx context.Context, tx *sql.Tx) error {
 	var result string
 	if err := tx.QueryRowContext(ctx, "PRAGMA quick_check(1)").Scan(&result); err != nil {
-		return fmt.Errorf("database is damaged: %w", err)
+		return fmt.Errorf("check database: %w", err)
 	}
 	if result != "ok" {
-		return fmt.Errorf("database is damaged: %s", result)
+		return fmt.Errorf("%w: database is damaged: %s", ErrUnusable, result)
 	}
 	return nil
 }
@@ -201,10 +299,11 @@ func (s *Storage) Store(ctx context.Context, record storage.RunRecord) error {
 			return err
 		}
 
-		if err = s.deleteExpired(ctx, tx); err != nil {
+		if _, err = s.deleteExpired(ctx, tx); err != nil {
 			return err
 		}
-		return s.deleteExcessOf(ctx, tx, record.ProgramName)
+		_, err = s.deleteExcess(ctx, tx, record.ProgramName)
+		return err
 	})
 	if err != nil {
 		return fmt.Errorf("write run record to %s: %w", s.path, err)
@@ -213,52 +312,49 @@ func (s *Storage) Store(ctx context.Context, record storage.RunRecord) error {
 }
 
 // deleteExpired applies the age limit to every program, because one that no
-// longer runs would otherwise keep its records forever.
-func (s *Storage) deleteExpired(ctx context.Context, tx *sql.Tx) error {
+// longer runs would otherwise keep its records forever. Each program's newest
+// record stays, because it holds the program's last exit. It deletes at most one
+// batch, oldest first, and returns how many records it deleted.
+func (s *Storage) deleteExpired(ctx context.Context, tx *sql.Tx) (int64, error) {
 	if s.limits.MaxAge <= 0 {
-		return nil
+		return 0, nil
 	}
 	oldest := time.Now().Add(-s.limits.MaxAge).UnixNano()
-	_, err := tx.ExecContext(ctx, "DELETE FROM run_records WHERE started_at + duration < ?", oldest)
+	result, err := tx.ExecContext(ctx, `
+		DELETE FROM run_records WHERE id IN (
+			SELECT id FROM run_records AS expired
+			WHERE started_at + duration < ? AND id < (
+				SELECT max(id) FROM run_records AS newest WHERE newest.program = expired.program
+			)
+			ORDER BY started_at + duration LIMIT ?
+		)`, oldest, s.trimBatch)
 	if err != nil {
-		return fmt.Errorf("delete expired run records: %w", err)
+		return 0, fmt.Errorf("delete expired run records: %w", err)
 	}
-	return nil
+	return result.RowsAffected()
 }
 
-// deleteExcess applies the record limit to every program. The limit may have
-// been lowered since the database was last open.
-func (s *Storage) deleteExcess(ctx context.Context, tx *sql.Tx) error {
+// deleteExcess applies the record limit to one program. It deletes at most one
+// batch, the records stored first, and returns how many it deleted.
+func (s *Storage) deleteExcess(
+	ctx context.Context,
+	tx *sql.Tx,
+	programName string,
+) (int64, error) {
 	if s.limits.MaxRecordsPerProgram <= 0 {
-		return nil
+		return 0, nil
 	}
-	_, err := tx.ExecContext(ctx, `
+	result, err := tx.ExecContext(ctx, `
 		DELETE FROM run_records WHERE id IN (
-			SELECT id FROM (
-				SELECT id, row_number() OVER (
-					PARTITION BY program ORDER BY started_at DESC, id DESC
-				) AS position FROM run_records
-			) WHERE position > ?
-		)`, s.limits.MaxRecordsPerProgram)
+			SELECT id FROM run_records WHERE program = ? AND id <= (
+				SELECT id FROM run_records WHERE program = ? ORDER BY id DESC LIMIT 1 OFFSET ?
+			)
+			ORDER BY id LIMIT ?
+		)`, programName, programName, s.limits.MaxRecordsPerProgram, s.trimBatch)
 	if err != nil {
-		return fmt.Errorf("delete excess run records: %w", err)
+		return 0, fmt.Errorf("delete excess run records: %w", err)
 	}
-	return nil
-}
-
-func (s *Storage) deleteExcessOf(ctx context.Context, tx *sql.Tx, programName string) error {
-	if s.limits.MaxRecordsPerProgram <= 0 {
-		return nil
-	}
-	_, err := tx.ExecContext(ctx, `
-		DELETE FROM run_records WHERE id IN (
-			SELECT id FROM run_records WHERE program = ?
-			ORDER BY started_at DESC, id DESC LIMIT -1 OFFSET ?
-		)`, programName, s.limits.MaxRecordsPerProgram)
-	if err != nil {
-		return fmt.Errorf("delete excess run records: %w", err)
-	}
-	return nil
+	return result.RowsAffected()
 }
 
 // RecordsSince implements storage.Storage.
@@ -302,7 +398,7 @@ func (s *Storage) Summary(ctx context.Context, programName string) (storage.Summ
 
 	records, err := s.query(ctx,
 		"SELECT "+recordColumns+" FROM run_records WHERE program = ? "+
-			"ORDER BY started_at DESC, id DESC LIMIT 1", programName)
+			"ORDER BY id DESC LIMIT 1", programName)
 	if err != nil {
 		return storage.Summary{}, fmt.Errorf("read last run record from %s: %w", s.path, err)
 	}

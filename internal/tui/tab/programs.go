@@ -428,7 +428,11 @@ func (p *Programs) renderDetails(width, height int) string {
 	fmt.Fprintf(&b, "  Successful: %d\n", stats.Successful)
 	fmt.Fprintf(&b, "  Failed:     %d\n", stats.Failed)
 	fmt.Fprintf(&b, "  Retries:    %d\n", stats.Retries)
-	fmt.Fprintf(&b, "  Last Run:   %s\n", stats.LastRunAt)
+	lastRunAt := "-"
+	if stats.LastRunAt != "" {
+		lastRunAt = stats.LastRunAt
+	}
+	fmt.Fprintf(&b, "  Last Run:   %s\n", lastRunAt)
 
 	if stats.NextRunAt != "" {
 		fmt.Fprintf(&b, "  Next Run:   %s\n", stats.NextRunAt)

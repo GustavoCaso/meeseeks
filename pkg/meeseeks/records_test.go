@@ -208,11 +208,28 @@ func TestMeeseek_StatisticsSurviveARestart(t *testing.T) {
 	if after.State != program.StateToString[program.StateNotStarted] {
 		t.Fatalf("State = %s, want not started", after.State)
 	}
-	if after.LastRunAt == (time.Time{}).Format(time.DateTime) {
+	if after.LastRunAt == "" {
 		t.Fatal("LastRunAt is unset although the program ran before")
 	}
 	if after.NextRunAt != "" {
 		t.Fatalf("NextRunAt = %s, want it empty before the first run", after.NextRunAt)
+	}
+}
+
+func TestMeeseek_LastRunAtIsEmptyUntilARunEnds(t *testing.T) {
+	t.Parallel()
+
+	m := New()
+	shutdownOnCleanup(t, m)
+	addProgram(t, m, program.New("job", "echo"))
+	if got := statistic(t, m, "job").LastRunAt; got != "" {
+		t.Fatalf("LastRunAt = %q before the first run, want it empty", got)
+	}
+	if err := m.Run("job"); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if got := statistic(t, m, "job").LastRunAt; got == "" {
+		t.Fatal("LastRunAt is empty after a run")
 	}
 }
 

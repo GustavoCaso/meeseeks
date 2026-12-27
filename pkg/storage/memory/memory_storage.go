@@ -16,7 +16,7 @@ type Storage struct {
 	limits storage.Limits
 
 	mu      sync.Mutex
-	records map[string][]storage.RunRecord // by program, ordered by start time
+	records map[string][]storage.RunRecord // by program, in the order they were stored
 	totals  map[string]storage.Totals
 }
 
@@ -37,24 +37,19 @@ func (s *Storage) Store(_ context.Context, record storage.RunRecord) error {
 	name := record.ProgramName
 	s.totals[name] = s.totals[name].Add(record)
 
-	records := s.records[name]
-	position := len(records)
-	for position > 0 && records[position-1].StartedAt.After(record.StartedAt) {
-		position--
+	s.records[name] = append(s.records[name], record)
+	excess := len(s.records[name]) - s.limits.MaxRecordsPerProgram
+	if s.limits.MaxRecordsPerProgram > 0 && excess > 0 {
+		s.records[name] = slices.Delete(s.records[name], 0, excess)
 	}
-	records = slices.Insert(records, position, record)
-
-	if limit := s.limits.MaxRecordsPerProgram; limit > 0 && len(records) > limit {
-		records = slices.Delete(records, 0, len(records)-limit)
-	}
-	s.records[name] = records
 
 	s.deleteExpiredLocked(time.Now())
 	return nil
 }
 
 // deleteExpiredLocked applies the age limit to every program, because one that
-// no longer runs would otherwise keep its records forever.
+// no longer runs would otherwise keep its records forever. Each program's newest
+// record stays, because it holds the program's last exit.
 func (s *Storage) deleteExpiredLocked(now time.Time) {
 	if s.limits.MaxAge <= 0 {
 		return
@@ -62,9 +57,12 @@ func (s *Storage) deleteExpiredLocked(now time.Time) {
 
 	oldest := now.Add(-s.limits.MaxAge)
 	for name, records := range s.records {
-		s.records[name] = slices.DeleteFunc(records, func(record storage.RunRecord) bool {
+		newest := len(records) - 1
+		last := records[newest]
+		older := slices.DeleteFunc(records[:newest], func(record storage.RunRecord) bool {
 			return record.EndedAt().Before(oldest)
 		})
+		s.records[name] = append(older, last)
 	}
 }
 
@@ -83,6 +81,9 @@ func (s *Storage) RecordsSince(
 			records = append(records, record)
 		}
 	}
+	slices.SortStableFunc(records, func(a, b storage.RunRecord) int {
+		return a.StartedAt.Compare(b.StartedAt)
+	})
 	return records, nil
 }
 

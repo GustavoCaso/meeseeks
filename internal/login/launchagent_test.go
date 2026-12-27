@@ -8,6 +8,27 @@ import (
 	"testing"
 )
 
+func TestLaunchdStateIsRunning(t *testing.T) {
+	t.Parallel()
+
+	output := func(state string) string {
+		return "gui/501/com.meeseeks = {\n\tactive count = 1\n\ttype = LaunchAgent\n" +
+			"\tstate = " + state + "\n\n\tprogram = /usr/local/bin/meeseeks\n" +
+			"\tendpoints = {\n\t\tstate = running\n\t}\n}\n"
+	}
+	tests := map[string]bool{
+		output("running"):         true,
+		output("not running"):     false,
+		output("spawn scheduled"): false,
+		"":                        false,
+	}
+	for text, want := range tests {
+		if got := launchdStateIsRunning(text); got != want {
+			t.Errorf("launchdStateIsRunning(%q) = %t, want %t", text, got, want)
+		}
+	}
+}
+
 func TestLaunchAgentPath(t *testing.T) {
 	t.Run("test override", func(t *testing.T) {
 		dir := t.TempDir()

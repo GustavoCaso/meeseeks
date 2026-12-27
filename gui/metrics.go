@@ -57,7 +57,7 @@ func formatTime(t time.Time) string {
 // daemonTime converts a time the daemon formatted in local time to RFC 3339. It returns ""
 // for a time that is empty, never set or not understood.
 func daemonTime(value string) string {
-	if value == "" || value == neverRun {
+	if value == "" {
 		return ""
 	}
 	parsed, err := time.ParseInLocation(time.DateTime, value, time.Local)

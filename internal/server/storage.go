@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"time"
 
@@ -15,8 +16,9 @@ import (
 // socket, so the instance lock covers it too.
 const databaseName = "meeseeks.db"
 
-// databaseOpenTimeout bounds opening the database, which also deletes expired
-// records. It stays below the minute that a detached start waits for the daemon.
+// databaseOpenTimeout bounds opening the database, which also deletes records past
+// the limits. Records it has no time to delete are left for later. It stays below
+// the minute that a detached start waits for the daemon.
 const databaseOpenTimeout = 30 * time.Second
 
 // openStorage returns the configured storage and how to close it. Losing the
@@ -41,6 +43,11 @@ func (s *Server) openStorage(ctx context.Context) (storage.Storage, func() error
 		return db, db.Close
 	}
 
+	fix := "leave the file in place, close any program that has it open, check that " +
+		"meeseeks may read and write it, then run `meeseeks exit` and start meeseeks again"
+	if errors.Is(err, sqlite.ErrUnusable) {
+		fix = "run `meeseeks exit`, move the file aside, then start meeseeks again"
+	}
 	s.logger.Error(
 		"could not open the run record database, keeping run records in memory until meeseeks restarts",
 		"file",
@@ -48,7 +55,7 @@ func (s *Server) openStorage(ctx context.Context) (storage.Storage, func() error
 		"error",
 		err.Error(),
 		"fix",
-		"run `meeseeks exit`, move the file aside, then start meeseeks again",
+		fix,
 	)
 	// The configured limits are meant for a file, so memory gets its own defaults.
 	fallback, _ := config.StorageConfig{Type: config.StorageMemory}.Settings()
