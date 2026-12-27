@@ -43,3 +43,9 @@ func lastErrors(path string) string {
 	lines = lines[max(0, len(lines)-lastErrorLines):]
 	return fmt.Sprintf("last lines of %s:\n%s", path, strings.Join(lines, "\n"))
 }
+
+// taskIsRunning reports whether the output of "schtasks /query /fo LIST" says that
+// the task is running.
+func taskIsRunning(output string) bool {
+	return strings.Contains(output, "Status:") && strings.Contains(output, "Running")
+}

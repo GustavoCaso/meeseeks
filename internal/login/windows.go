@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"text/template"
 	"unicode/utf16"
 
@@ -176,8 +175,7 @@ func (d *windowsService) Status(ctx context.Context) (ServiceStatus, error) {
 
 	status.Enabled = true
 
-	if strings.Contains(string(output), "Status:") &&
-		strings.Contains(string(output), "Running") {
+	if taskIsRunning(string(output)) {
 		status.Running = true
 	} else {
 		return status, nil

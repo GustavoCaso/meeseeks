@@ -4,6 +4,8 @@ package login
 
 import (
 	"os"
+	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf16"
@@ -77,6 +79,30 @@ func TestWindowsService_Create_RendersTaskXML(t *testing.T) {
 		if !strings.Contains(content, want) {
 			t.Errorf("task xml missing %q\n---\n%s", want, content)
 		}
+	}
+}
+
+func TestTaskIsRunning_StoppedTask(t *testing.T) {
+	// A name of its own, so that the test never touches a real meeseeks task.
+	name := "meeseeks-test-" + strconv.Itoa(os.Getpid())
+	schtasks := func(args ...string) string {
+		t.Helper()
+		//nolint:gosec // the arguments are controlled by the test
+		output, err := exec.CommandContext(t.Context(), "schtasks", args...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("schtasks %v: %v, output: %s", args, err, output)
+		}
+		return string(output)
+	}
+	schtasks("/create", "/tn", name, "/tr", "cmd /c exit", "/sc", "ONCE", "/st", "00:00", "/f")
+	t.Cleanup(func() {
+		//nolint:gosec // the name is controlled by the test
+		_ = exec.Command("schtasks", "/delete", "/tn", name, "/f").Run()
+	})
+
+	output := schtasks("/query", "/tn", name, "/fo", "LIST", "/v")
+	if taskIsRunning(output) {
+		t.Fatalf("a task that never ran is reported as running, output:\n%s", output)
 	}
 }
 
