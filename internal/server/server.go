@@ -71,6 +71,10 @@ func New(
 	}
 	s.cfg.Store(cfg)
 
+	return s, nil
+}
+
+func (s *Server) newHTTPServer() *http.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/statistics", s.needsManager(s.handleStatistics))
 	mux.HandleFunc("/reload", s.needsManager(s.handleReload))
@@ -80,14 +84,8 @@ func New(
 	mux.HandleFunc("/run-program", s.needsManager(s.handleRunProgram))
 	mux.HandleFunc("/shutdown", s.handleShutdown)
 
-	s.server = newHTTPServer(mux)
-
-	return s, nil
-}
-
-func newHTTPServer(handler http.Handler) *http.Server {
 	return &http.Server{
-		Handler:           handler,
+		Handler:           mux,
 		ReadHeaderTimeout: 15 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      10 * time.Second,
@@ -144,7 +142,10 @@ func (s *Server) Start(ctx context.Context) error {
 
 	s.meeseeks.Start(ctx)
 
-	server := s.server // Stop replaces the field.
+	if s.server == nil {
+		s.server = s.newHTTPServer()
+	}
+	server := s.server // Stop clears the field.
 	go func() {
 		serveErr := server.Serve(listener)
 		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
@@ -202,9 +203,9 @@ func (s *Server) Stop() error {
 		defer cancel()
 		err := s.server.Shutdown(ctx)
 		errs = append(errs, err)
-		// An http.Server cannot serve again after Shutdown, so the next Start needs a
-		// new one.
-		s.server = newHTTPServer(s.server.Handler)
+		// An http.Server cannot serve again after Shutdown, so the next Start creates
+		// a new one.
+		s.server = nil
 	}
 
 	errs = append(errs, os.RemoveAll(s.sockPath))

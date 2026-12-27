@@ -39,7 +39,7 @@ func TestServer_WaitBeforeStartReturnsAtOnce(t *testing.T) {
 }
 
 func TestServer_RequestsBeforeStartAreRefused(t *testing.T) {
-	s := newUnstartedServer(t, shortTempDir(t), quickJob)
+	handler := newUnstartedServer(t, shortTempDir(t), quickJob).newHTTPServer().Handler
 
 	for _, path := range []string{
 		"/statistics", "/reload?timeout=1s", "/logs?program=job", "/follow-logs?program=job",
@@ -47,7 +47,7 @@ func TestServer_RequestsBeforeStartAreRefused(t *testing.T) {
 	} {
 		recorder := httptest.NewRecorder()
 		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
-		s.server.Handler.ServeHTTP(recorder, request)
+		handler.ServeHTTP(recorder, request)
 
 		var resp api.Response
 		if err := json.Unmarshal(recorder.Body.Bytes(), &resp); err != nil {
