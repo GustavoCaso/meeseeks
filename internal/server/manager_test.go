@@ -72,6 +72,9 @@ func TestServer_StartAfterStopUsesTheReloadedConfig(t *testing.T) {
 	if err = s.Stop(); err != nil {
 		t.Fatalf("Stop() error = %v", err)
 	}
+	if resp, err = api.NewClient(s.sockPath).Statistics(t.Context(), ""); err == nil {
+		t.Fatalf("Statistics() after Stop = %+v, want an error", resp)
+	}
 
 	if err = s.Start(t.Context()); err != nil {
 		t.Fatalf("second Start() error = %v", err)
