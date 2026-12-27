@@ -78,7 +78,8 @@ func TestServer_StartAfterStopUsesTheReloadedConfig(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = s.Stop() })
 
-	// Through a client, because the server must also serve again.
+	// Ask over the socket: reading s.meeseeks directly would pass even if the
+	// restarted server no longer answered requests.
 	resp, err = api.NewClient(s.sockPath).Statistics(t.Context(), "")
 	if err != nil || !resp.Success {
 		t.Fatalf("Statistics() after the second Start = %+v, %v", resp, err)
