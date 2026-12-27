@@ -236,8 +236,12 @@ func (m *meeseek) Reload(ctx context.Context, programs []program.Program, deadli
 	m.wg.Add(1)
 	defer m.wg.Done()
 
-	// Read without m.mu, so a slow storage does not hold up other programs.
-	stored := m.storedSummaries(m.unknownPrograms(newPrograms))
+	// Read without m.mu, so a slow storage does not hold up other programs. All reads
+	// share one timeout. It is not derived from ctx: a cancelled read would restart the
+	// programs' statistics from zero.
+	readCtx, cancel := context.WithTimeout(context.Background(), m.storageTimeout)
+	defer cancel()
+	stored := m.storedSummaries(readCtx, m.unknownPrograms(newPrograms))
 
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -57,12 +57,11 @@ func (m *meeseek) storedSummary(ctx context.Context, programName string) *storag
 	return &summary
 }
 
-// storedSummaries reads the stored summary of each program, all within one
-// storageTimeout. Like storedSummary, it must be called without m.mu.
-func (m *meeseek) storedSummaries(programNames []string) map[string]*storage.Summary {
-	ctx, cancel := context.WithTimeout(context.Background(), m.storageTimeout)
-	defer cancel()
-
+// storedSummaries reads the stored summary of each program. Like storedSummary,
+// it must be called without m.mu.
+func (m *meeseek) storedSummaries(
+	ctx context.Context, programNames []string,
+) map[string]*storage.Summary {
 	summaries := make(map[string]*storage.Summary, len(programNames))
 	for _, name := range programNames {
 		summaries[name] = m.storedSummary(ctx, name)
