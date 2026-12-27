@@ -26,6 +26,9 @@ func getPlatformService(logger *logger.Logger) Service {
 	}
 }
 
+// launchdServiceNotFound is what launchctl prints for a service launchd has not loaded.
+const launchdServiceNotFound = "Could not find service"
+
 const launchAgentTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -192,26 +195,17 @@ func (d *darwinService) Status(ctx context.Context) (ServiceStatus, error) {
 
 	iD := strings.TrimSpace(string(userID))
 
-	// Check if service is running using launchctl list
 	//nolint:gosec // the arguments are controlled by us
-	cmd := exec.CommandContext(ctx, "launchctl", "print-disabled", fmt.Sprintf("gui/%s", iD))
+	cmd := exec.CommandContext(
+		ctx, "launchctl", "print", fmt.Sprintf("gui/%s/%s", iD, LaunchAgentLabel))
 	output, err := cmd.CombinedOutput()
 
-	if err != nil {
-		return status, fmt.Errorf("fail launchctl print-disabled: %w", err)
+	// launchctl fails for an agent that is installed but not loaded, which is not
+	// running either.
+	if err != nil && !strings.Contains(string(output), launchdServiceNotFound) {
+		return status, fmt.Errorf("fail launchctl print: %w, output: %s", err, string(output))
 	}
-
-	expectedString := fmt.Sprintf("\"%s\" => enabled", LaunchAgentLabel)
-	// Service is loaded, check if it's running
-	outputStr := string(output)
-
-	// If the label does not show or the it shows as enabled the service is running
-	if !strings.Contains(outputStr, LaunchAgentLabel) ||
-		strings.Contains(outputStr, expectedString) {
-		status.Running = true
-	} else {
-		return status, nil
-	}
+	status.Running = err == nil && launchdStateIsRunning(string(output))
 
 	// Try to get last run time from log file
 	logPath := getLogPath("out")
@@ -219,10 +213,10 @@ func (d *darwinService) Status(ctx context.Context) (ServiceStatus, error) {
 		status.LastRun = stat.ModTime()
 	}
 
-	// Check for errors in error log
-	errorLogPath := getLogPath("error")
-	if errorData, readErr := os.ReadFile(errorLogPath); readErr == nil && len(errorData) > 0 {
-		status.Error = string(errorData)
+	// The error log is only appended to, so for a running daemon it holds nothing
+	// but the errors of earlier starts.
+	if !status.Running {
+		status.Error = lastErrors(getLogPath("error"))
 	}
 
 	return status, nil
