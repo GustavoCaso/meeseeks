@@ -39,7 +39,7 @@ func TestServer_WaitBeforeStartReturnsAtOnce(t *testing.T) {
 }
 
 func TestServer_RequestsBeforeStartAreRefused(t *testing.T) {
-	s := newUnstartedServer(t, shortTempDir(t), quickJob)
+	handler := newUnstartedServer(t, shortTempDir(t), quickJob).newHTTPServer().Handler
 
 	for _, path := range []string{
 		"/statistics", "/reload?timeout=1s", "/logs?program=job", "/follow-logs?program=job",
@@ -47,7 +47,7 @@ func TestServer_RequestsBeforeStartAreRefused(t *testing.T) {
 	} {
 		recorder := httptest.NewRecorder()
 		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
-		s.server.Handler.ServeHTTP(recorder, request)
+		handler.ServeHTTP(recorder, request)
 
 		var resp api.Response
 		if err := json.Unmarshal(recorder.Body.Bytes(), &resp); err != nil {
@@ -72,14 +72,23 @@ func TestServer_StartAfterStopUsesTheReloadedConfig(t *testing.T) {
 	if err = s.Stop(); err != nil {
 		t.Fatalf("Stop() error = %v", err)
 	}
+	if resp, err = api.NewClient(s.sockPath).Statistics(t.Context(), ""); err == nil {
+		t.Fatalf("Statistics() after Stop = %+v, want an error", resp)
+	}
 
 	if err = s.Start(t.Context()); err != nil {
 		t.Fatalf("second Start() error = %v", err)
 	}
 	t.Cleanup(func() { _ = s.Stop() })
 
-	stats := s.meeseeks.Statistics()
-	if _, ok := stats["other"]; !ok || len(stats) != 1 {
-		t.Fatalf("programs after the second Start = %v, want only the reloaded one", stats)
+	// Ask over the socket: reading s.meeseeks directly would pass even if the
+	// restarted server no longer answered requests.
+	resp, err = api.NewClient(s.sockPath).Statistics(t.Context(), "")
+	if err != nil || !resp.Success {
+		t.Fatalf("Statistics() after the second Start = %+v, %v", resp, err)
+	}
+	stats, ok := resp.Data.(map[string]any)
+	if _, reloaded := stats["other"]; !ok || !reloaded || len(stats) != 1 {
+		t.Fatalf("programs after the second Start = %v, want only the reloaded one", resp.Data)
 	}
 }
