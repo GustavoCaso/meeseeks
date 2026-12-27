@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"text/template"
 	"unicode/utf16"
 
@@ -179,6 +180,19 @@ func (d *windowsService) Status(ctx context.Context) (ServiceStatus, error) {
 	status.addLogs()
 
 	return status, nil
+}
+
+// taskIsRunning reports whether the output of "schtasks /query /fo LIST" says that
+// the task is running. Only the status counts, because the verbose output also has
+// a setting named "Stop If Still Running".
+func taskIsRunning(output string) bool {
+	for line := range strings.Lines(output) {
+		state, found := strings.CutPrefix(strings.TrimSpace(line), "Status:")
+		if found && strings.TrimSpace(state) == "Running" {
+			return true
+		}
+	}
+	return false
 }
 
 // getTaskXMLPath returns the path to the generated Task Scheduler XML file.

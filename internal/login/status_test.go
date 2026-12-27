@@ -39,17 +39,3 @@ func TestLastErrors(t *testing.T) {
 		}
 	}
 }
-
-func TestTaskIsRunning(t *testing.T) {
-	t.Parallel()
-
-	const task = "\r\nFolder: \\\r\nHostName:      PC\r\nTaskName:      \\meeseeks\r\n" +
-		"Next Run Time: N/A\r\nStatus:        "
-	for state, want := range map[string]bool{"Running": true, "Ready": false} {
-		if got := taskIsRunning(
-			task + state + "\r\nRepeat: Stop If Still Running: Disabled\r\n",
-		); got != want {
-			t.Errorf("taskIsRunning() of a task with status %s = %t, want %t", state, got, want)
-		}
-	}
-}

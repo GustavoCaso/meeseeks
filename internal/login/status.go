@@ -56,16 +56,3 @@ func lastErrors(path string) string {
 	lines = lines[max(0, len(lines)-lastErrorLines):]
 	return fmt.Sprintf("last lines of %s:\n%s", path, strings.Join(lines, "\n"))
 }
-
-// taskIsRunning reports whether the output of "schtasks /query /fo LIST" says that
-// the task is running. Only the status counts, because the verbose output also has
-// a setting named "Stop If Still Running".
-func taskIsRunning(output string) bool {
-	for line := range strings.Lines(output) {
-		state, found := strings.CutPrefix(strings.TrimSpace(line), "Status:")
-		if found && strings.TrimSpace(state) == "Running" {
-			return true
-		}
-	}
-	return false
-}
