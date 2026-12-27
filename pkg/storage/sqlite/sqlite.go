@@ -8,13 +8,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"io/fs"
 	"math"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"modernc.org/sqlite" // Registers the "sqlite" driver.
@@ -60,10 +58,10 @@ CREATE TABLE totals (
 	retries    INTEGER NOT NULL
 );`
 
-// ErrUnavailable is wrapped by the error of Open if the database cannot be used
-// for now: another program holds a lock on it, it cannot be accessed, or the
-// context reached its deadline. The file itself may be healthy.
-var ErrUnavailable = errors.New("database is unavailable")
+// ErrUnusable is wrapped by the error of Open if the file's content cannot be
+// used: it is damaged, or another application or a newer meeseeks wrote it. After
+// any other error, such as a lock or missing access, the file may be healthy.
+var ErrUnusable = errors.New("unusable database")
 
 const recordColumns = `program, retry, started_at, duration, state, exit_code, interrupted,
 	cpu_time, peak_memory_bytes, peak_processes, peak_threads`
@@ -79,14 +77,6 @@ type Storage struct {
 // the records that limits no longer allow. The directory must exist. Only one
 // process may use a database at a time. Close the storage after its last use.
 func Open(ctx context.Context, path string, limits storage.Limits) (*Storage, error) {
-	s, err := open(ctx, path, limits)
-	if err != nil && isUnavailable(ctx, err) {
-		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
-	}
-	return s, err
-}
-
-func open(ctx context.Context, path string, limits storage.Limits) (*Storage, error) {
 	path, err := filepath.Abs(path)
 	if err != nil {
 		return nil, fmt.Errorf("resolve database path: %w", err)
@@ -111,29 +101,22 @@ func open(ctx context.Context, path string, limits storage.Limits) (*Storage, er
 	s := &Storage{db: db, path: path, limits: limits}
 	if err = s.prepare(ctx); err != nil {
 		_ = db.Close()
+		if isDamaged(err) {
+			err = fmt.Errorf("%w: %w", ErrUnusable, err)
+		}
 		return nil, fmt.Errorf("open database %s: %w", path, err)
 	}
 	return s, nil
 }
 
-// isUnavailable reports whether err comes from a lock, missing access or the
-// deadline of ctx, rather than from the content of the database.
-func isUnavailable(ctx context.Context, err error) bool {
-	if errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS) ||
-		errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return true
-	}
+// isDamaged reports whether SQLite found that the file's content is not valid.
+func isDamaged(err error) bool {
 	var sqliteErr *sqlite.Error
 	if !errors.As(err, &sqliteErr) {
 		return false
 	}
-	switch sqliteErr.Code() & 0xff { // The low byte is the primary result code.
-	case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED,
-		sqlite3.SQLITE_PERM, sqlite3.SQLITE_READONLY, sqlite3.SQLITE_CANTOPEN:
-		return true
-	default:
-		return false
-	}
+	code := sqliteErr.Code() & 0xff // The low byte is the primary result code.
+	return code == sqlite3.SQLITE_CORRUPT || code == sqlite3.SQLITE_NOTADB
 }
 
 // dataSource returns path as a URI, because the driver and SQLite give "?", "#"
@@ -178,14 +161,14 @@ func (s *Storage) prepare(ctx context.Context) error {
 				return fmt.Errorf("create layout: %w", err)
 			}
 		case application != applicationID:
-			return errors.New("not a meeseeks database")
+			return fmt.Errorf("%w: not a meeseeks database", ErrUnusable)
 		case version > layoutVersion:
 			return fmt.Errorf(
-				"layout version %d was written by a newer meeseeks, this one understands up to %d",
-				version, layoutVersion,
+				"%w: layout version %d was written by a newer meeseeks, this one understands up to %d",
+				ErrUnusable, version, layoutVersion,
 			)
 		case version != layoutVersion:
-			return fmt.Errorf("unknown layout version %d", version)
+			return fmt.Errorf("%w: unknown layout version %d", ErrUnusable, version)
 		}
 
 		if err := checkPages(ctx, tx); err != nil {
@@ -205,13 +188,10 @@ func (s *Storage) prepare(ctx context.Context) error {
 func checkPages(ctx context.Context, tx *sql.Tx) error {
 	var result string
 	if err := tx.QueryRowContext(ctx, "PRAGMA quick_check(1)").Scan(&result); err != nil {
-		if isUnavailable(ctx, err) {
-			return fmt.Errorf("check database: %w", err)
-		}
-		return fmt.Errorf("database is damaged: %w", err)
+		return fmt.Errorf("check database: %w", err)
 	}
 	if result != "ok" {
-		return fmt.Errorf("database is damaged: %s", result)
+		return fmt.Errorf("%w: database is damaged: %s", ErrUnusable, result)
 	}
 	return nil
 }

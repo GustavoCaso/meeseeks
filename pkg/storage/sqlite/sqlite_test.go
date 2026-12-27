@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"errors"
 	"os"
@@ -173,15 +174,6 @@ func TestOpen_RejectsWhatItDoesNotUnderstand(t *testing.T) {
 			},
 			want: "file is not a database",
 		},
-		{
-			name: "directory",
-			prepare: func(t *testing.T, path string) {
-				if err := os.Mkdir(path, 0700); err != nil {
-					t.Fatalf("create directory: %v", err)
-				}
-			},
-			want: "open database",
-		},
 	}
 
 	for _, tt := range tests {
@@ -199,8 +191,64 @@ func TestOpen_RejectsWhatItDoesNotUnderstand(t *testing.T) {
 			if !strings.Contains(err.Error(), tt.want) || !strings.Contains(err.Error(), path) {
 				t.Fatalf("Open() error = %q, want it to contain %q and the path", err, tt.want)
 			}
-			if errors.Is(err, ErrUnavailable) {
-				t.Fatalf("Open() error = %q, want one that is not ErrUnavailable", err)
+			if !errors.Is(err, ErrUnusable) {
+				t.Fatalf("Open() error = %q, want %q", err, ErrUnusable)
+			}
+		})
+	}
+}
+
+func TestOpen_DoesNotBlameAHealthyDatabase(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		block func(t *testing.T, path string)
+	}{
+		{
+			name: "locked",
+			block: func(t *testing.T, path string) {
+				db, err := sql.Open("sqlite", dataSource(path))
+				if err != nil {
+					t.Fatalf("open: %v", err)
+				}
+				t.Cleanup(func() { _ = db.Close() })
+				if _, err = db.ExecContext(t.Context(), "BEGIN EXCLUSIVE"); err != nil {
+					t.Fatalf("lock database: %v", err)
+				}
+			},
+		},
+		{
+			name: "not permitted",
+			block: func(t *testing.T, path string) {
+				if os.Geteuid() == 0 {
+					t.Skip("root may write to every file")
+				}
+				if err := os.Chmod(path, 0400); err != nil {
+					t.Fatalf("change mode: %v", err)
+				}
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			path := filepath.Join(t.TempDir(), "meeseeks.db")
+			_ = openForTest(t, path, storage.Limits{}).Close()
+			tt.block(t, path)
+
+			// Shorter than the busy timeout, so the test does not wait for it.
+			ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+			defer cancel()
+			db, err := Open(ctx, path, storage.Limits{})
+			if err == nil {
+				_ = db.Close()
+				t.Fatal("Open() succeeded, want an error")
+			}
+			if errors.Is(err, ErrUnusable) || !strings.Contains(err.Error(), path) {
+				t.Fatalf("Open() error = %q, want the path and not %q", err, ErrUnusable)
 			}
 		})
 	}
