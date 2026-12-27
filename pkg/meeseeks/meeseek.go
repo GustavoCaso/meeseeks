@@ -185,7 +185,9 @@ func New(opts ...Option) Meeseek {
 func (m *meeseek) AddProgram(prog program.Program) error {
 	name := prog.Name()
 	// Read without m.mu, so a slow storage holds up only this call.
-	stored := m.storedSummaries([]string{name})[name]
+	ctx, cancel := context.WithTimeout(context.Background(), m.storageTimeout)
+	defer cancel()
+	stored := m.storedSummary(ctx, name)
 
 	m.mu.Lock()
 	defer m.mu.Unlock()

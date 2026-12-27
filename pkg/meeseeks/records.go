@@ -46,21 +46,26 @@ func (m *meeseek) unknownPrograms(programs map[string]program.Program) []string 
 	return names
 }
 
+// storedSummary reads a program's stored summary. One that cannot be read
+// starts empty. Callers must not hold m.mu, which would hold up every program.
+func (m *meeseek) storedSummary(ctx context.Context, programName string) *storage.Summary {
+	summary, err := m.storage.Summary(ctx, programName)
+	if err != nil {
+		m.warn("could not read earlier runs of program", programName, err)
+		return &storage.Summary{}
+	}
+	return &summary
+}
+
 // storedSummaries reads the stored summary of each program, all within one
-// storageTimeout. One that cannot be read starts empty. Callers must not hold
-// m.mu, which would hold up every program.
+// storageTimeout. Like storedSummary, it must be called without m.mu.
 func (m *meeseek) storedSummaries(programNames []string) map[string]*storage.Summary {
 	ctx, cancel := context.WithTimeout(context.Background(), m.storageTimeout)
 	defer cancel()
 
 	summaries := make(map[string]*storage.Summary, len(programNames))
 	for _, name := range programNames {
-		summary, err := m.storage.Summary(ctx, name)
-		if err != nil {
-			m.warn("could not read earlier runs of program", name, err)
-			summary = storage.Summary{}
-		}
-		summaries[name] = &summary
+		summaries[name] = m.storedSummary(ctx, name)
 	}
 	return summaries
 }
