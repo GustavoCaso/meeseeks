@@ -2,6 +2,7 @@ package meeseeks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1467,6 +1468,53 @@ func TestMeeseekReload_BlockingOperations(t *testing.T) {
 	if err := m.Shutdown(1 * time.Second); err != nil {
 		t.Fatalf("Shutdown failed: %v", err)
 	}
+}
+
+func TestMeeseek_StartsNothingOnceShutdownBegins(t *testing.T) {
+	t.Parallel()
+
+	stopping := &heldShutdown{
+		Program: program.New("old", "echo"),
+		called:  make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	m := New()
+	if err := m.AddProgram(stopping); err != nil {
+		t.Fatalf("Failed to add program: %v", err)
+	}
+	requireRefused := func(when string) {
+		t.Helper()
+		reload := []program.Program{program.New("new", "echo")}
+		for name, err := range map[string]error{
+			"Run":                   m.Run("old"),
+			"RunAsync":              m.RunAsync("old"),
+			"Reload":                m.Reload(t.Context(), reload, time.Second),
+			"Reload of no programs": m.Reload(t.Context(), nil, time.Second),
+		} {
+			if !errors.Is(err, ErrShutdown) {
+				t.Errorf("%s() %s Shutdown error = %v, want %v", name, when, err, ErrShutdown)
+			}
+		}
+		if _, err := m.Statistic("new"); err == nil {
+			t.Errorf("Reload() %s Shutdown added its program", when)
+		}
+	}
+
+	shutdownDone := make(chan error, 1)
+	go func() { shutdownDone <- m.Shutdown(time.Second) }()
+	<-stopping.called
+	requireRefused("during")
+	close(stopping.release)
+
+	select {
+	case err := <-shutdownDone:
+		if err != nil {
+			t.Fatalf("Shutdown() error = %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Shutdown did not finish")
+	}
+	requireRefused("after")
 }
 
 func TestMeeseekReload_WaitDoNotExistWhileReloading(t *testing.T) {

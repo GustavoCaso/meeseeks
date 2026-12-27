@@ -41,7 +41,7 @@ type Server struct {
 
 	processes *processRegistry
 
-	// cfg is the config as last read: by New, then by each successful reload, so
+	// cfg is the config last applied: read by New, then by each successful reload, so
 	// a start after a stop sees the reloads in between.
 	cfg          atomic.Pointer[config.Config]
 	storage      config.StorageSettings // As of the last start.
@@ -156,8 +156,8 @@ func (s *Server) Start(ctx context.Context) error {
 	return nil
 }
 
-// createManager opens the storage and adds the programs of the config as last
-// read.
+// createManager opens the storage and adds the programs of the config last
+// applied.
 func (s *Server) createManager(ctx context.Context) error {
 	cfg := s.cfg.Load()
 	programs, err := s.createPrograms(cfg)
@@ -464,12 +464,16 @@ func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.warnIfStorageChanged(cfg)
-	s.cfg.Store(cfg)
 
 	// Reloading can outlast the server's write timeout while kill_grace runs.
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 
-	s.meeseeks.Reload(context.Background(), programs, duration)
+	if err = s.meeseeks.Reload(context.Background(), programs, duration); err != nil {
+		handleResponse(w, api.Response{Success: false, Error: err.Error()})
+		return
+	}
+	s.cfg.Store(cfg)
+
 	resp := api.Response{Success: true, Data: "meeseek configuration reloaded!"}
 	handleResponse(w, resp)
 }

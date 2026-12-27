@@ -20,6 +20,9 @@ import (
 
 const intervalCheckDuration = 1 * time.Second
 
+// ErrShutdown is returned by Reload, Run and RunAsync once Shutdown has been called.
+var ErrShutdown = errors.New("meeseeks has been shut down")
+
 // Meeseek defines the interface for managing multiple programs with scheduling capabilities.
 // It provides methods for adding programs, controlling execution, monitoring statistics,
 // and managing the lifecycle of all managed programs.
@@ -42,7 +45,9 @@ type Meeseek interface {
 	// AddProgram, etc.) are blocked until reload completes.
 	//
 	// If an error happens while shutdown of previous programs we log the error but continue the reload process.
-	Reload(context.Context, []program.Program, time.Duration)
+	//
+	// After a call to Shutdown it changes nothing and returns ErrShutdown.
+	Reload(context.Context, []program.Program, time.Duration) error
 	// Start begins execution of all managed programs according to their configuration.
 	// One-time programs start immediately, while interval programs start their scheduling.
 	Start(ctx context.Context)
@@ -50,10 +55,12 @@ type Meeseek interface {
 	// Returns an error if the program is not found or cannot be stopped gracefully.
 	Stop(programName string, timeout time.Duration) error
 	// Run executes a specific program immediately, regardless of its scheduling configuration.
-	// Returns an error if the program is not found or is already running.
+	// Returns an error if the program is not found or is already running, and ErrShutdown
+	// after a call to Shutdown.
 	Run(programName string) error
 	// RunAsync executes a specific program asynchronously, regardless of its scheduling configuration.
-	// Returns an error if the program is not found or is already running.
+	// Returns an error if the program is not found or is already running, and ErrShutdown
+	// after a call to Shutdown.
 	RunAsync(programName string) error
 	// Wait blocks until all programs have finished execution and their runs are stored, or
 	// the context is cancelled.
@@ -74,6 +81,7 @@ type Meeseek interface {
 	Statistics() map[string]Statistics
 	// Shutdown gracefully stops all managed programs with the specified timeout, and
 	// returns once their runs are stored. Close a custom storage after that.
+	// It is final: a later Reload, Run or RunAsync is refused.
 	// Returns any errors encountered during the shutdown process.
 	Shutdown(timeout time.Duration) error
 }
@@ -145,6 +153,7 @@ type meeseek struct {
 	executions   map[string]*executionTrack // execution tracking for each program
 	wg           *sync.WaitGroup
 	mu           sync.RWMutex
+	shutdown     bool // Set by Shutdown, which is final
 	logger       logger.Logger
 	storage      storage.Storage
 	// summaries holds each program's totals and last record, by name. They are
@@ -212,11 +221,11 @@ func (m *meeseek) Programs() []string {
 	return programs
 }
 
-func (m *meeseek) Reload(ctx context.Context, programs []program.Program, deadline time.Duration) {
-	if len(programs) == 0 {
-		return
-	}
-
+func (m *meeseek) Reload(
+	ctx context.Context,
+	programs []program.Program,
+	deadline time.Duration,
+) error {
 	newPrograms := map[string]program.Program{}
 	for _, prog := range programs {
 		newPrograms[prog.Name()] = prog
@@ -224,6 +233,14 @@ func (m *meeseek) Reload(ctx context.Context, programs []program.Program, deadli
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	// Shutdown may already be waiting for m.wg, or have returned.
+	if m.shutdown {
+		return ErrShutdown
+	}
+	if len(programs) == 0 {
+		return nil
+	}
 
 	m.wg.Add(1)
 	defer m.wg.Done()
@@ -272,6 +289,7 @@ func (m *meeseek) Reload(ctx context.Context, programs []program.Program, deadli
 	m.programs = next
 
 	m.launchLocked(ctx, added)
+	return nil
 }
 
 func (m *meeseek) Start(ctx context.Context) {
@@ -320,6 +338,12 @@ func (m *meeseek) RunAsync(programName string) error {
 
 func (m *meeseek) runByName(programName string, async bool) error {
 	m.mu.Lock()
+	// Shutdown may already be waiting for m.wg, or have returned.
+	if m.shutdown {
+		m.mu.Unlock()
+		return ErrShutdown
+	}
+
 	prog, ok := m.programs[programName]
 	if !ok {
 		m.mu.Unlock()
@@ -424,6 +448,7 @@ func (m *meeseek) Statistics() map[string]Statistics {
 
 func (m *meeseek) Shutdown(timeout time.Duration) error {
 	m.mu.Lock()
+	m.shutdown = true
 	stopping := m.beginStopAllLocked()
 	programs := slices.Collect(maps.Values(m.programs))
 	m.mu.Unlock()
