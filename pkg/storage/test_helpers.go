@@ -127,16 +127,33 @@ func AssertStorageLogic(t *testing.T, open func(*testing.T, Limits) Storage) {
 		expired := successfulRun("job", time.Now().Add(-3*time.Hour))
 		long := successfulRun("server", time.Now().Add(-3*time.Hour))
 		long.Duration = 3 * time.Hour
-		store(t, storage, expired, long)
+		store(t, storage, expired, successfulRun("job", time.Now()), long)
 
-		if records := read(t, storage, "job", time.Time{}); len(records) != 0 {
-			t.Fatalf("records = %+v, want the expired one deleted", records)
+		if records := read(t, storage, "job", time.Time{}); len(records) != 1 ||
+			records[0].StartedAt.Equal(expired.StartedAt) {
+			t.Fatalf("records = %+v, want only the expired one deleted", records)
 		}
-		if got := summary(t, storage).Totals.Successful; got != 1 {
-			t.Fatalf("Successful = %d after deleting the record, want 1", got)
+		if got := summary(t, storage).Totals.Successful; got != 2 {
+			t.Fatalf("Successful = %d after deleting a record, want 2", got)
 		}
 		if got := len(read(t, storage, "server", time.Time{})); got != 1 {
 			t.Fatalf("the long run that just ended has %d records, want 1", got)
+		}
+	})
+
+	t.Run("keeps a program's last record past the age limit", func(t *testing.T) {
+		storage := open(t, Limits{MaxAge: time.Hour})
+		last := successfulRun("job", time.Now().Add(-3*time.Hour))
+		store(t, storage,
+			successfulRun("job", time.Now().Add(-4*time.Hour)), last,
+			successfulRun("other", time.Now()))
+
+		records := read(t, storage, "job", time.Time{})
+		if len(records) != 1 || !records[0].StartedAt.Equal(last.StartedAt) {
+			t.Fatalf("records = %+v, want only the last one", records)
+		}
+		if got := summary(t, storage).Last; got == nil || !got.StartedAt.Equal(last.StartedAt) {
+			t.Fatalf("Summary().Last = %+v, want the expired last record", got)
 		}
 	})
 
