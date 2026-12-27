@@ -3,7 +3,9 @@
 package login
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -209,33 +211,18 @@ func (d *linuxService) Status(ctx context.Context) (ServiceStatus, error) {
 
 	status.Enabled = true
 
-	// systemctl is-active exits non-zero when not active; that is not a failure
-	// for us, we only care about the reported state.
-	cmd := exec.CommandContext(ctx, "systemctl", "--user", "is-active", unitName)
-	output, cmdErr := cmd.CombinedOutput()
-	if cmdErr != nil {
-		return status, fmt.Errorf(
-			"failed to query systemd service status: %s",
-			cmdErr.Error(),
-		)
+	// is-active also fails for a unit that is not active, and then still prints its
+	// state. Without a state, it could not ask systemd.
+	output, err := exec.CommandContext(ctx, "systemctl", "--user", "is-active", unitName).Output()
+	if err != nil && len(bytes.TrimSpace(output)) == 0 {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			err = fmt.Errorf("%w, output: %s", err, bytes.TrimSpace(exitErr.Stderr))
+		}
+		return status, fmt.Errorf("failed to query systemd service status: %w", err)
 	}
-	if strings.TrimSpace(string(output)) == "active" {
-		status.Running = true
-	} else {
-		return status, nil
-	}
-
-	// Try to get last run time from log file
-	logPath := getLogPath("out")
-	if stat, statErr := os.Stat(logPath); statErr == nil {
-		status.LastRun = stat.ModTime()
-	}
-
-	// Check for errors in error log
-	errorLogPath := getLogPath("error")
-	if errorData, readErr := os.ReadFile(errorLogPath); readErr == nil && len(errorData) > 0 {
-		status.Error = string(errorData)
-	}
+	status.Running = err == nil
+	status.addLogs()
 
 	return status, nil
 }

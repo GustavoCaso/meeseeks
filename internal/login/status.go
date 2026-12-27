@@ -16,6 +16,19 @@ const (
 	lastErrorBytes = 8 * 1024
 )
 
+// addLogs fills in what the daemon's log files tell about it.
+func (s *ServiceStatus) addLogs() {
+	if info, err := os.Stat(getLogPath("out")); err == nil {
+		s.LastRun = info.ModTime()
+	}
+
+	// The error log is only appended to, so for a running daemon it holds nothing
+	// but the errors of earlier starts.
+	if !s.Running {
+		s.Error = lastErrors(getLogPath("error"))
+	}
+}
+
 // lastErrors returns the last lines of the error log at path and where to find
 // the rest, or nothing if the log is empty or cannot be read.
 func lastErrors(path string) string {

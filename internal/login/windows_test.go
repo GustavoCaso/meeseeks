@@ -4,6 +4,8 @@ package login
 
 import (
 	"os"
+	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf16"
@@ -77,6 +79,42 @@ func TestWindowsService_Create_RendersTaskXML(t *testing.T) {
 		if !strings.Contains(content, want) {
 			t.Errorf("task xml missing %q\n---\n%s", want, content)
 		}
+	}
+}
+
+func TestTaskIsRunning(t *testing.T) {
+	t.Parallel()
+
+	const task = "\r\nFolder: \\\r\nHostName:      PC\r\nTaskName:      \\meeseeks\r\n" +
+		"Next Run Time: N/A\r\nStatus:        "
+	for state, want := range map[string]bool{"Running": true, "Ready": false} {
+		if got := taskIsRunning(
+			task + state + "\r\nRepeat: Stop If Still Running: Disabled\r\n",
+		); got != want {
+			t.Errorf("taskIsRunning() of a task with status %s = %t, want %t", state, got, want)
+		}
+	}
+}
+
+func TestTaskIsRunning_StoppedTask(t *testing.T) {
+	// A name of its own, so that the test never touches a real meeseeks task.
+	name := "meeseeks-test-" + strconv.Itoa(os.Getpid())
+	schtasks := func(args ...string) string {
+		t.Helper()
+		output, err := exec.CommandContext(t.Context(), "schtasks", args...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("schtasks %v: %v, output: %s", args, err, output)
+		}
+		return string(output)
+	}
+	schtasks("/create", "/tn", name, "/tr", "cmd /c exit", "/sc", "ONCE", "/st", "00:00", "/f")
+	t.Cleanup(func() {
+		_ = exec.Command("schtasks", "/delete", "/tn", name, "/f").Run()
+	})
+
+	output := schtasks("/query", "/tn", name, "/fo", "LIST", "/v")
+	if taskIsRunning(output) {
+		t.Fatalf("a task that never ran is reported as running, output:\n%s", output)
 	}
 }
 

@@ -176,26 +176,23 @@ func (d *windowsService) Status(ctx context.Context) (ServiceStatus, error) {
 
 	status.Enabled = true
 
-	if strings.Contains(string(output), "Status:") &&
-		strings.Contains(string(output), "Running") {
-		status.Running = true
-	} else {
-		return status, nil
-	}
-
-	// Try to get last run time from log file.
-	logPath := getLogPath("out")
-	if stat, statErr := os.Stat(logPath); statErr == nil {
-		status.LastRun = stat.ModTime()
-	}
-
-	// Check for errors in error log.
-	errorLogPath := getLogPath("error")
-	if errorData, readErr := os.ReadFile(errorLogPath); readErr == nil && len(errorData) > 0 {
-		status.Error = string(errorData)
-	}
+	status.Running = taskIsRunning(string(output))
+	status.addLogs()
 
 	return status, nil
+}
+
+// taskIsRunning reports whether the output of "schtasks /query /fo LIST" says that
+// the task is running. Only the status counts, because the verbose output also has
+// a setting named "Stop If Still Running".
+func taskIsRunning(output string) bool {
+	for line := range strings.Lines(output) {
+		state, found := strings.CutPrefix(strings.TrimSpace(line), "Status:")
+		if found && strings.TrimSpace(state) == "Running" {
+			return true
+		}
+	}
+	return false
 }
 
 // getTaskXMLPath returns the path to the generated Task Scheduler XML file.
