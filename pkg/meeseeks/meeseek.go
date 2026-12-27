@@ -92,8 +92,8 @@ type Statistics struct {
 	Stdout     string `json:"stdout"`
 	Stderr     string `json:"stderr"`
 	Interval   string `json:"interval,omitempty"`
-	// LastRunAt is when the last run ended, or the zero time if the program never ran.
-	LastRunAt string `json:"last_run_at"`
+	// LastRunAt is when the last run ended. It is empty until a run has ended.
+	LastRunAt string `json:"last_run_at,omitempty"`
 	// NextRunAt is empty until an interval program has run since it was added.
 	NextRunAt string `json:"next_run,omitempty"`
 
@@ -693,7 +693,9 @@ func (m *meeseek) collectProgramStatistics(
 	if lastRunAt.IsZero() && summary.Last != nil {
 		lastRunAt = summary.Last.EndedAt()
 	}
-	stats.LastRunAt = lastRunAt.Format(time.DateTime)
+	if !lastRunAt.IsZero() {
+		stats.LastRunAt = lastRunAt.Format(time.DateTime)
+	}
 
 	stats.Stderr = prog.Stderr()
 	stats.Stdout = prog.Stdout()

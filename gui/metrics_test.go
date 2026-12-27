@@ -79,10 +79,9 @@ func TestDecodeProgramsBuildsMetricViews(t *testing.T) {
 	}
 }
 
-func TestDecodeProgramsClearsNeverRunTimes(t *testing.T) {
+func TestDecodeProgramsLeavesNeverRunTimesEmpty(t *testing.T) {
 	programs, err := decodePrograms(map[string]any{
-		"api": map[string]any{"state": "not started", "interval": "30s",
-			"last_run_at": "0001-01-01 00:00:00", "next_run": "0001-01-01 00:00:30"},
+		"api": map[string]any{"state": "not started", "interval": "30s"},
 	})
 	if err != nil {
 		t.Fatal(err)

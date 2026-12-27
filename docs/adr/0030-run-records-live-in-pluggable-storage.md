@@ -16,6 +16,7 @@ SQLite defaults to a `max_age` of 2160h (90 days) and no record limit, memory to
 - **Records follow the program's name**, so they survive a config change. The records of a removed program are kept but not shown.
 - **Interrupted runs count as neither success nor failure.** A run that fails because of a stop, reload or exit is marked interrupted when it is recorded. The final state cannot tell these apart, because a missed deadline can also end as `cancelled` and a forced kill as `error` (ADR-0008).
 - **Totals are kept apart from records**, so deleting old records never lowers a program's counts.
+- **The newest record is the one stored last**, not the one with the latest start. The system clock can be corrected, and records written while it was ahead must not push out newer ones.
 - **Aggregates are computed outside storage**, from records read by program and start time, so a custom implementation stays small.
 
 **Considered Options**: one summary per program in a JSON file (no history to aggregate); storing every resource sample (up to 28,800 a day for each always-running program, with nothing reading them); `ncruces/go-sqlite3` (also cgo-free and with fewer indirect dependencies, but a larger binary); refusing to start when the database fails (programs would stop running over lost statistics); moving the process registry of ADR-0016 into storage (in-memory storage would lose it in the crash it exists for).

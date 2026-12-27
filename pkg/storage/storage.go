@@ -69,7 +69,9 @@ func (t Totals) Add(record RunRecord) Totals {
 // Summary is what a storage knows about a program as a whole.
 type Summary struct {
 	Totals Totals
-	// Last is the record with the latest start, or nil if there is none.
+	// Last is the record stored last, or nil if there is none. Its start is not
+	// always the latest: a replaced run can end after its successor, and the
+	// system clock can be corrected.
 	Last *RunRecord
 }
 
@@ -94,10 +96,11 @@ type Storage interface {
 }
 
 // Limits bounds how many run records a storage keeps. Whichever limit is
-// reached first deletes the oldest records. Zero means no limit.
+// reached first deletes records. Zero means no limit.
 type Limits struct {
 	// MaxAge is how long after its run ended a record is kept.
 	MaxAge time.Duration
-	// MaxRecordsPerProgram is how many records each program keeps.
+	// MaxRecordsPerProgram is how many records each program keeps: the ones stored
+	// last, whatever their start time.
 	MaxRecordsPerProgram int
 }
