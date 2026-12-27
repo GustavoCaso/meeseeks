@@ -20,7 +20,7 @@ import (
 
 const intervalCheckDuration = 1 * time.Second
 
-// ErrShutdown is returned by Reload once Shutdown has been called.
+// ErrShutdown is returned by Reload, Run and RunAsync once Shutdown has been called.
 var ErrShutdown = errors.New("meeseeks has been shut down")
 
 // Meeseek defines the interface for managing multiple programs with scheduling capabilities.
@@ -55,10 +55,12 @@ type Meeseek interface {
 	// Returns an error if the program is not found or cannot be stopped gracefully.
 	Stop(programName string, timeout time.Duration) error
 	// Run executes a specific program immediately, regardless of its scheduling configuration.
-	// Returns an error if the program is not found or is already running.
+	// Returns an error if the program is not found or is already running, and ErrShutdown
+	// after a call to Shutdown.
 	Run(programName string) error
 	// RunAsync executes a specific program asynchronously, regardless of its scheduling configuration.
-	// Returns an error if the program is not found or is already running.
+	// Returns an error if the program is not found or is already running, and ErrShutdown
+	// after a call to Shutdown.
 	RunAsync(programName string) error
 	// Wait blocks until all programs have finished execution and their runs are stored, or
 	// the context is cancelled.
@@ -79,7 +81,7 @@ type Meeseek interface {
 	Statistics() map[string]Statistics
 	// Shutdown gracefully stops all managed programs with the specified timeout, and
 	// returns once their runs are stored. Close a custom storage after that.
-	// It is final: a later Reload is refused.
+	// It is final: a later Reload, Run or RunAsync is refused.
 	// Returns any errors encountered during the shutdown process.
 	Shutdown(timeout time.Duration) error
 }
@@ -337,6 +339,12 @@ func (m *meeseek) RunAsync(programName string) error {
 
 func (m *meeseek) runByName(programName string, async bool) error {
 	m.mu.Lock()
+	// Shutdown may already be waiting for m.wg, or have returned.
+	if m.shutdown {
+		m.mu.Unlock()
+		return ErrShutdown
+	}
+
 	prog, ok := m.programs[programName]
 	if !ok {
 		m.mu.Unlock()

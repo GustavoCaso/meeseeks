@@ -1470,7 +1470,7 @@ func TestMeeseekReload_BlockingOperations(t *testing.T) {
 	}
 }
 
-func TestMeeseekReload_IsRefusedOnceShutdownBegins(t *testing.T) {
+func TestMeeseek_StartsNothingOnceShutdownBegins(t *testing.T) {
 	t.Parallel()
 
 	stopping := &heldShutdown{
@@ -1482,13 +1482,19 @@ func TestMeeseekReload_IsRefusedOnceShutdownBegins(t *testing.T) {
 	if err := m.AddProgram(stopping); err != nil {
 		t.Fatalf("Failed to add program: %v", err)
 	}
-	reload := func(when string) {
+	requireRefused := func(when string) {
 		t.Helper()
-		err := m.Reload(t.Context(), []program.Program{program.New("new", "echo")}, time.Second)
-		if !errors.Is(err, ErrShutdown) {
-			t.Errorf("Reload() %s Shutdown error = %v, want %v", when, err, ErrShutdown)
+		reload := []program.Program{program.New("new", "echo")}
+		for name, err := range map[string]error{
+			"Run":      m.Run("old"),
+			"RunAsync": m.RunAsync("old"),
+			"Reload":   m.Reload(t.Context(), reload, time.Second),
+		} {
+			if !errors.Is(err, ErrShutdown) {
+				t.Errorf("%s() %s Shutdown error = %v, want %v", name, when, err, ErrShutdown)
+			}
 		}
-		if _, err = m.Statistic("new"); err == nil {
+		if _, err := m.Statistic("new"); err == nil {
 			t.Errorf("Reload() %s Shutdown added its program", when)
 		}
 	}
@@ -1496,7 +1502,7 @@ func TestMeeseekReload_IsRefusedOnceShutdownBegins(t *testing.T) {
 	shutdownDone := make(chan error, 1)
 	go func() { shutdownDone <- m.Shutdown(time.Second) }()
 	<-stopping.called
-	reload("during")
+	requireRefused("during")
 	close(stopping.release)
 
 	select {
@@ -1507,7 +1513,7 @@ func TestMeeseekReload_IsRefusedOnceShutdownBegins(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("Shutdown did not finish")
 	}
-	reload("after")
+	requireRefused("after")
 }
 
 func TestMeeseekReload_WaitDoNotExistWhileReloading(t *testing.T) {

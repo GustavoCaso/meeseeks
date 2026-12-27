@@ -4,4 +4,4 @@ Shutdown calls every program's `Shutdown` in parallel, so the last program does 
 
 **Considered Options**: a bounded wait on outstanding runs.
 
-**Consequences**: a shutdown is final. `Reload` returns `ErrShutdown` once `Shutdown` has been called, because `Shutdown` could otherwise miss the runs it starts.
+**Consequences**: a shutdown is final. `Reload`, `Run` and `RunAsync` return `ErrShutdown` once `Shutdown` has been called, because `Shutdown` could otherwise miss the runs they start.
