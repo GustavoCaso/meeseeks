@@ -14,6 +14,9 @@ func TestStatusCommand(t *testing.T) {
     command: "echo"
     args: ["hello world"]
     interval: 12h
+  - name: "delayed"
+    command: "echo"
+    initial_delay: 1h
 `
 	tmpDir := t.TempDir()
 	configFile := filepath.Join(tmpDir, "test-config.yaml")
@@ -37,6 +40,12 @@ func TestStatusCommand(t *testing.T) {
 			args:          []string{"status", "interval echo"},
 			expectedExit:  0,
 			shouldContain: `interval echo  finished  -    -       -    -       0     1        0       0        12h0m0s`,
+		},
+		{
+			name:          "status format table program that never ran",
+			args:          []string{"status", "delayed"},
+			expectedExit:  0,
+			shouldContain: `delayed  not started  -    -       -    -       -     0        0       0        no        -`,
 		},
 		{
 			name:          "status format json",

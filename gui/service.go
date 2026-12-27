@@ -35,9 +35,6 @@ const (
 
 	stateRunning = "running"
 	stateError   = "error"
-
-	// neverRun is how the daemon formats the last run of a program that never ran.
-	neverRun = "0001-01-01 00:00:00"
 )
 
 // ansiEscape matches CSI and OSC terminal sequences, which a log view cannot render.
@@ -421,7 +418,7 @@ func decodePrograms(data any) ([]Program, error) {
 
 	programs := make([]Program, 0, len(stats))
 	for name, stat := range stats {
-		item := Program{
+		programs = append(programs, Program{
 			Name:          name,
 			State:         stat.State,
 			Successful:    stat.Successful,
@@ -434,11 +431,7 @@ func decodePrograms(data any) ([]Program, error) {
 			LastExit:      exitView(stat.Metrics.LastExit),
 			CPUHistory:    []float64{},
 			MemoryHistory: []uint64{},
-		}
-		if stat.LastRunAt == neverRun {
-			item.NextRunAt = ""
-		}
-		programs = append(programs, item)
+		})
 	}
 	sort.Slice(programs, func(i, j int) bool { return programs[i].Name < programs[j].Name })
 	return programs, nil
