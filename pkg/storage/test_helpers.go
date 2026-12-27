@@ -65,8 +65,11 @@ func AssertStorageLogic(t *testing.T, open func(*testing.T, Limits) Storage) {
 			!records[1].StartedAt.Equal(base.Add(2*time.Minute)) {
 			t.Fatalf("records since minute 1 = %+v, want minutes 1 and 2", records)
 		}
-		if last := summary(t, storage).Last; !last.StartedAt.Equal(base.Add(2 * time.Minute)) {
-			t.Fatalf("last record started at %s, want minute 2", last.StartedAt)
+		if last := summary(t, storage).Last; !last.StartedAt.Equal(base.Add(time.Minute)) {
+			t.Fatalf(
+				"last record started at %s, want minute 1, which was stored last",
+				last.StartedAt,
+			)
 		}
 	})
 
@@ -97,6 +100,25 @@ func AssertStorageLogic(t *testing.T, open func(*testing.T, Limits) Storage) {
 		}
 		if got := summary(t, storage).Totals.Successful; got != 3 {
 			t.Fatalf("Successful = %d after deleting a record, want 3", got)
+		}
+	})
+
+	t.Run("prefers new records to ones written while the clock was ahead", func(t *testing.T) {
+		storage := open(t, Limits{MaxRecordsPerProgram: 2})
+		now := time.Now()
+		ahead := now.Add(100 * 24 * time.Hour)
+		store(t, storage,
+			successfulRun("job", ahead), successfulRun("job", ahead.Add(time.Minute)),
+			successfulRun("job", now))
+
+		if last := summary(t, storage).Last; last == nil || !last.StartedAt.Equal(now) {
+			t.Fatalf("Summary().Last = %+v, want the record stored last", last)
+		}
+		store(t, storage, successfulRun("job", now.Add(time.Minute)))
+		records := read(t, storage, "job", time.Time{})
+		if len(records) != 2 || !records[0].StartedAt.Equal(now) ||
+			!records[1].StartedAt.Equal(now.Add(time.Minute)) {
+			t.Fatalf("records = %+v, want the two stored last", records)
 		}
 	})
 
