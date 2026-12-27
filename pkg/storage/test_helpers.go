@@ -52,7 +52,7 @@ func AssertStorageLogic(t *testing.T, open func(*testing.T, Limits) Storage) {
 
 	t.Run("returns a program's records by start time", func(t *testing.T) {
 		storage := open(t, Limits{})
-		base := time.Now().Add(-time.Hour)
+		base := now().Add(-time.Hour)
 		// Out of order, as when a replaced run ends after its successor.
 		for _, minute := range []int{2, 0, 1} {
 			store(t, storage, successfulRun("job", base.Add(time.Duration(minute)*time.Minute)))
@@ -73,6 +73,29 @@ func AssertStorageLogic(t *testing.T, open func(*testing.T, Limits) Storage) {
 		}
 	})
 
+	t.Run("compares with times far from now", func(t *testing.T) {
+		storage := open(t, Limits{})
+		store(t, storage, successfulRun("job", time.Now()))
+
+		for year, want := range map[int]int{1: 1, 1500: 1, 2400: 0} {
+			since := time.Date(year, time.January, 1, 0, 0, 0, 0, time.UTC)
+			if got := len(read(t, storage, "job", since)); got != want {
+				t.Errorf("got %d records since year %d, want %d", got, year, want)
+			}
+		}
+	})
+
+	t.Run("finds a run by its exact start time", func(t *testing.T) {
+		storage := open(t, Limits{})
+		run := successfulRun("job", time.Now())
+		run.StartedAt = run.StartedAt.Add(999 * time.Nanosecond)
+		store(t, storage, run)
+
+		if got := len(read(t, storage, "job", run.StartedAt)); got != 1 {
+			t.Fatalf("got %d records since the run started, want 1", got)
+		}
+	})
+
 	t.Run("is empty for an unknown program", func(t *testing.T) {
 		storage := open(t, Limits{})
 		if records := read(t, storage, "job", time.Time{}); len(records) != 0 {
@@ -85,7 +108,7 @@ func AssertStorageLogic(t *testing.T, open func(*testing.T, Limits) Storage) {
 
 	t.Run("deletes the oldest records past the record limit", func(t *testing.T) {
 		storage := open(t, Limits{MaxRecordsPerProgram: 2})
-		base := time.Now().Add(-time.Hour)
+		base := now().Add(-time.Hour)
 		for minute := range 3 {
 			store(t, storage, successfulRun("job", base.Add(time.Duration(minute)*time.Minute)))
 		}
@@ -105,7 +128,7 @@ func AssertStorageLogic(t *testing.T, open func(*testing.T, Limits) Storage) {
 
 	t.Run("prefers new records to ones written while the clock was ahead", func(t *testing.T) {
 		storage := open(t, Limits{MaxRecordsPerProgram: 2})
-		now := time.Now()
+		now := now()
 		ahead := now.Add(100 * 24 * time.Hour)
 		store(t, storage,
 			successfulRun("job", ahead), successfulRun("job", ahead.Add(time.Minute)),
@@ -125,6 +148,8 @@ func AssertStorageLogic(t *testing.T, open func(*testing.T, Limits) Storage) {
 	t.Run("deletes the records of runs that ended before the age limit", func(t *testing.T) {
 		storage := open(t, Limits{MaxAge: time.Hour})
 		expired := successfulRun("job", time.Now().Add(-3*time.Hour))
+		// Long enough to look unexpired if its unit differed from the start time's.
+		expired.Duration = time.Minute
 		long := successfulRun("server", time.Now().Add(-3*time.Hour))
 		long.Duration = 3 * time.Hour
 		store(t, storage, expired, successfulRun("job", time.Now()), long)
@@ -183,12 +208,17 @@ func AssertStorageLogic(t *testing.T, open func(*testing.T, Limits) Storage) {
 	})
 }
 
+// now returns the current time to the microsecond, which every storage keeps.
+func now() time.Time {
+	return time.Now().Truncate(time.Microsecond)
+}
+
 // successfulRun returns the record of a successful run that took one second.
 func successfulRun(programName string, startedAt time.Time) RunRecord {
 	exitCode := 0
 	return RunRecord{
 		ProgramName: programName,
-		StartedAt:   startedAt.Round(0),
+		StartedAt:   startedAt.Truncate(time.Microsecond),
 		Duration:    time.Second,
 		State:       program.StateFinished,
 		ExitCode:    &exitCode,

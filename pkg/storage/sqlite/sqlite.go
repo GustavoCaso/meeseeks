@@ -8,7 +8,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -30,7 +29,8 @@ const layoutVersion = 1
 // also number their layouts from 1, so user_version cannot tell them apart.
 const applicationID = 0x4D454553
 
-// layout creates an empty database. Times and durations are in nanoseconds.
+// layout creates an empty database. Times and durations are in microseconds,
+// because nanoseconds only reach from the year 1678 to 2262.
 // run_records_by_program finds a program's records in the order they were stored,
 // because an index entry ends with the record's id.
 const layout = `
@@ -47,7 +47,7 @@ CREATE TABLE run_records (
 	peak_memory_bytes INTEGER NOT NULL,
 	peak_processes    INTEGER NOT NULL,
 	peak_threads      INTEGER NOT NULL
-);
+) STRICT;
 CREATE INDEX run_records_by_program ON run_records (program);
 CREATE INDEX run_records_by_start ON run_records (program, started_at);
 CREATE INDEX run_records_by_end ON run_records (started_at + duration);
@@ -56,7 +56,7 @@ CREATE TABLE totals (
 	successful INTEGER NOT NULL,
 	failed     INTEGER NOT NULL,
 	retries    INTEGER NOT NULL
-);`
+) STRICT;`
 
 // trimBatch is how many records one transaction deletes at most, so that neither
 // an open nor a Store has to finish a large backlog within its deadline.
@@ -275,12 +275,20 @@ func checkPages(ctx context.Context, tx *sql.Tx) error {
 // Store implements storage.Storage.
 func (s *Storage) Store(ctx context.Context, record storage.RunRecord) error {
 	err := s.inTransaction(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx,
+		_, err := tx.ExecContext(
+			ctx,
 			"INSERT INTO run_records ("+recordColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-			record.ProgramName, record.Retry, record.StartedAt.UnixNano(), int64(record.Duration),
-			program.StateToString[record.State], record.ExitCode, record.Interrupted,
-			int64(record.CPUTime), int64(record.PeakMemoryBytes), //nolint:gosec // Below 8 EiB
-			record.PeakProcesses, record.PeakThreads,
+			record.ProgramName,
+			record.Retry,
+			record.StartedAt.UnixMicro(),
+			record.Duration.Microseconds(),
+			program.StateToString[record.State],
+			record.ExitCode,
+			record.Interrupted,
+			record.CPUTime.Microseconds(),
+			int64(record.PeakMemoryBytes), //nolint:gosec // Below 8 EiB
+			record.PeakProcesses,
+			record.PeakThreads,
 		)
 		if err != nil {
 			return err
@@ -319,7 +327,7 @@ func (s *Storage) deleteExpired(ctx context.Context, tx *sql.Tx) (int64, error) 
 	if s.limits.MaxAge <= 0 {
 		return 0, nil
 	}
-	oldest := time.Now().Add(-s.limits.MaxAge).UnixNano()
+	oldest := time.Now().Add(-s.limits.MaxAge).UnixMicro()
 	result, err := tx.ExecContext(ctx, `
 		DELETE FROM run_records WHERE id IN (
 			SELECT id FROM run_records AS expired
@@ -363,15 +371,9 @@ func (s *Storage) RecordsSince(
 	programName string,
 	since time.Time,
 ) ([]storage.RunRecord, error) {
-	// The zero time is out of range for UnixNano.
-	from := int64(math.MinInt64)
-	if !since.IsZero() {
-		from = since.UnixNano()
-	}
-
 	records, err := s.query(ctx,
 		"SELECT "+recordColumns+" FROM run_records WHERE program = ? AND started_at >= ? "+
-			"ORDER BY started_at, id", programName, from)
+			"ORDER BY started_at, id", programName, since.UnixMicro())
 	if err != nil {
 		return nil, fmt.Errorf("read run records from %s: %w", s.path, err)
 	}
@@ -415,17 +417,19 @@ func (s *Storage) query(
 	records := []storage.RunRecord{}
 	for rows.Next() {
 		var record storage.RunRecord
-		var startedAt int64
+		var startedAt, duration, cpuTime int64
 		var state string
 		err = rows.Scan(
-			&record.ProgramName, &record.Retry, &startedAt, &record.Duration, &state,
-			&record.ExitCode, &record.Interrupted, &record.CPUTime, &record.PeakMemoryBytes,
+			&record.ProgramName, &record.Retry, &startedAt, &duration, &state,
+			&record.ExitCode, &record.Interrupted, &cpuTime, &record.PeakMemoryBytes,
 			&record.PeakProcesses, &record.PeakThreads,
 		)
 		if err != nil {
 			return nil, err
 		}
-		record.StartedAt = time.Unix(0, startedAt)
+		record.StartedAt = time.UnixMicro(startedAt)
+		record.Duration = time.Duration(duration) * time.Microsecond
+		record.CPUTime = time.Duration(cpuTime) * time.Microsecond
 		if record.State, err = parseState(state); err != nil {
 			return nil, err
 		}

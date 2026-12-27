@@ -60,7 +60,7 @@ func TestOpen_KeepsRecordsAndAppliesNewLimits(t *testing.T) {
 			t.Fatalf("Store() error = %v", err)
 		}
 	}
-	base := time.Now().Add(-time.Hour)
+	base := time.Now().Truncate(time.Microsecond).Add(-time.Hour)
 	for minute := range 3 {
 		store("job", base.Add(time.Duration(minute)*time.Minute))
 	}
@@ -88,7 +88,7 @@ func TestOpen_KeepsRecordsAndAppliesNewLimits(t *testing.T) {
 		t.Fatalf("Summary() error = %v", err)
 	}
 	if summary.Totals.Successful != 3 || summary.Last == nil ||
-		!summary.Last.StartedAt.Equal(base.Add(2*time.Minute).Round(0)) {
+		!summary.Last.StartedAt.Equal(base.Add(2*time.Minute)) {
 		t.Fatalf("Summary() after reopening = %+v, want 3 successes and the last record", summary)
 	}
 }
@@ -105,6 +105,22 @@ func storeRuns(t *testing.T, s *Storage, programName string, first time.Time, co
 		}
 		if err := s.Store(t.Context(), record); err != nil {
 			t.Fatalf("Store() error = %v", err)
+		}
+	}
+}
+
+func TestOpen_CreatesTablesThatRejectWrongTypes(t *testing.T) {
+	t.Parallel()
+
+	db := openForTest(t, filepath.Join(t.TempDir(), "meeseeks.db"), storage.Limits{})
+	storeRuns(t, db, "job", time.Now(), 1)
+
+	for _, statement := range []string{
+		"UPDATE run_records SET started_at = 'today'",
+		"UPDATE totals SET successful = 'many'",
+	} {
+		if _, err := db.db.ExecContext(t.Context(), statement); err == nil {
+			t.Errorf("%s succeeded, want an error", statement)
 		}
 	}
 }

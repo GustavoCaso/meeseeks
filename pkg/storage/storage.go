@@ -83,6 +83,8 @@ type Summary struct {
 // programs can run at the same time. Each call gets a context with a deadline.
 // Whoever opened a storage closes it, after Meeseek.Shutdown has returned: by
 // then every call has returned.
+//
+// A storage may round times and durations down to the microsecond.
 type Storage interface {
 	// Store keeps a completed run and counts it in its program's totals, which
 	// must not drop when old records are deleted. Totals.Add has the rules.
