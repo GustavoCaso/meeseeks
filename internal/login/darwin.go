@@ -207,17 +207,7 @@ func (d *darwinService) Status(ctx context.Context) (ServiceStatus, error) {
 	}
 	status.Running = err == nil && launchdStateIsRunning(string(output))
 
-	// Try to get last run time from log file
-	logPath := getLogPath("out")
-	if stat, statErr := os.Stat(logPath); statErr == nil {
-		status.LastRun = stat.ModTime()
-	}
-
-	// The error log is only appended to, so for a running daemon it holds nothing
-	// but the errors of earlier starts.
-	if !status.Running {
-		status.Error = lastErrors(getLogPath("error"))
-	}
+	status.addLogs()
 
 	return status, nil
 }

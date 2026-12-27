@@ -47,7 +47,7 @@ func TestTaskIsRunning(t *testing.T) {
 		"Next Run Time: N/A\r\nStatus:        "
 	for state, want := range map[string]bool{"Running": true, "Ready": false} {
 		if got := taskIsRunning(
-			task + state + "\r\nLogon Mode:    Interactive only\r\n",
+			task + state + "\r\nRepeat: Stop If Still Running: Disabled\r\n",
 		); got != want {
 			t.Errorf("taskIsRunning() of a task with status %s = %t, want %t", state, got, want)
 		}

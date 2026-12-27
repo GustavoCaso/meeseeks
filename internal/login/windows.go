@@ -175,23 +175,8 @@ func (d *windowsService) Status(ctx context.Context) (ServiceStatus, error) {
 
 	status.Enabled = true
 
-	if taskIsRunning(string(output)) {
-		status.Running = true
-	} else {
-		return status, nil
-	}
-
-	// Try to get last run time from log file.
-	logPath := getLogPath("out")
-	if stat, statErr := os.Stat(logPath); statErr == nil {
-		status.LastRun = stat.ModTime()
-	}
-
-	// Check for errors in error log.
-	errorLogPath := getLogPath("error")
-	if errorData, readErr := os.ReadFile(errorLogPath); readErr == nil && len(errorData) > 0 {
-		status.Error = string(errorData)
-	}
+	status.Running = taskIsRunning(string(output))
+	status.addLogs()
 
 	return status, nil
 }

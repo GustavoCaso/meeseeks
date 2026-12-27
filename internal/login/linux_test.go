@@ -55,6 +55,73 @@ func TestLinuxService_Enable_RequiresSystemd(t *testing.T) {
 	}
 }
 
+// fakeSystemctl puts a systemctl first in PATH that runs script.
+func fakeSystemctl(t *testing.T, script string) {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "systemctl")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script+"\n"), 0700); err != nil {
+		t.Fatalf("write systemctl: %v", err)
+	}
+	t.Setenv("PATH", dir)
+}
+
+func TestLinuxService_Status(t *testing.T) {
+	setupLoginTestDir(t)
+	configDir := setMeeseeksConfigDirForTest(t)
+	unitPath, err := getUnitPath()
+	if err != nil {
+		t.Fatalf("getUnitPath() error = %v", err)
+	}
+	for path, content := range map[string]string{
+		unitPath: "",
+		filepath.Join(configDir, "meeseeks.out.log"):   "started\n",
+		filepath.Join(configDir, "meeseeks.error.log"): strings.Repeat("old\n", 10) + "last\n",
+	} {
+		if err = os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+	errorLog := filepath.Join(configDir, "meeseeks.error.log")
+
+	tests := []struct {
+		name, systemctl string
+		running         bool
+		wantError       string
+	}{
+		{name: "running", systemctl: "echo active", running: true},
+		{name: "stopped", systemctl: "echo inactive; exit 3", wantError: lastErrors(errorLog)},
+		{name: "crashed", systemctl: "echo failed; exit 3", wantError: lastErrors(errorLog)},
+		{name: "restarting", systemctl: "echo activating; exit 3", wantError: lastErrors(errorLog)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeSystemctl(t, tt.systemctl)
+
+			status, statusErr := (&linuxService{}).Status(t.Context())
+			if statusErr != nil {
+				t.Fatalf("Status() error = %v", statusErr)
+			}
+			if !status.Enabled || status.Running != tt.running || status.LastRun.IsZero() {
+				t.Errorf("Status() = %+v, want it enabled, running = %t and a last run",
+					status, tt.running)
+			}
+			if status.Error != tt.wantError {
+				t.Errorf("Status().Error = %q, want %q", status.Error, tt.wantError)
+			}
+		})
+	}
+
+	t.Run("systemd cannot be asked", func(t *testing.T) {
+		fakeSystemctl(t, "echo 'Failed to connect to bus' >&2; exit 1")
+
+		_, statusErr := (&linuxService{}).Status(t.Context())
+		if statusErr == nil || !strings.Contains(statusErr.Error(), "Failed to connect to bus") {
+			t.Fatalf("Status() error = %v, want what systemctl printed", statusErr)
+		}
+	})
+}
+
 func TestLinuxService_Create_RendersUnit(t *testing.T) {
 	root := t.TempDir()
 
