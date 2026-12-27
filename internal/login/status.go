@@ -16,19 +16,6 @@ const (
 	lastErrorBytes = 8 * 1024
 )
 
-// launchdStateIsRunning reports whether the output of "launchctl print" for a
-// service says that its process is running. Other states include "not running"
-// and "spawn scheduled", which is a crashed service about to restart.
-func launchdStateIsRunning(output string) bool {
-	for line := range strings.Lines(output) {
-		// The service's own state comes before those of nested objects.
-		if state, found := strings.CutPrefix(strings.TrimSpace(line), "state = "); found {
-			return state == "running"
-		}
-	}
-	return false
-}
-
 // lastErrors returns the last lines of the error log at path and where to find
 // the rest, or nothing if the log is empty or cannot be read.
 func lastErrors(path string) string {
