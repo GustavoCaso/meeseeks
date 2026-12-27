@@ -12,6 +12,7 @@ import (
 	"github.com/GustavoCaso/meeseeks/internal/api"
 
 	"github.com/GustavoCaso/meeseeks/internal/logger"
+	"github.com/GustavoCaso/meeseeks/pkg/meeseeks"
 )
 
 // newUnstartedServer returns a server that was created but not started.
@@ -90,5 +91,28 @@ func TestServer_StartAfterStopUsesTheReloadedConfig(t *testing.T) {
 	stats, ok := resp.Data.(map[string]any)
 	if _, reloaded := stats["other"]; !ok || !reloaded || len(stats) != 1 {
 		t.Fatalf("programs after the second Start = %v, want only the reloaded one", resp.Data)
+	}
+}
+
+func TestServer_RefusedReloadKeepsTheConfig(t *testing.T) {
+	dir := shortTempDir(t)
+	s := startStorageServer(t, dir, quickJob, logger.New())
+	applied := s.cfg.Load()
+
+	// A reload that reaches the manager while the daemon is stopping.
+	if err := s.meeseeks.Shutdown(time.Second); err != nil {
+		t.Fatalf("Shutdown() error = %v", err)
+	}
+	writeConfig(t, dir, "programs:\n  - name: other\n    command: echo\n")
+	resp, err := api.NewClient(s.sockPath).Reload(t.Context(), "1s")
+	if err != nil {
+		t.Fatalf("Reload() error = %v", err)
+	}
+
+	if resp.Success || resp.Error != meeseeks.ErrShutdown.Error() {
+		t.Errorf("Reload() = %+v, want the error %q", resp, meeseeks.ErrShutdown)
+	}
+	if s.cfg.Load() != applied {
+		t.Error("a refused reload replaced the config")
 	}
 }

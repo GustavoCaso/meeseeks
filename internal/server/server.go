@@ -41,7 +41,7 @@ type Server struct {
 
 	processes *processRegistry
 
-	// cfg is the config as last read: by New, then by each successful reload, so
+	// cfg is the config last applied: read by New, then by each successful reload, so
 	// a start after a stop sees the reloads in between.
 	cfg          atomic.Pointer[config.Config]
 	storage      config.StorageSettings // As of the last start.
@@ -156,8 +156,8 @@ func (s *Server) Start(ctx context.Context) error {
 	return nil
 }
 
-// createManager opens the storage and adds the programs of the config as last
-// read.
+// createManager opens the storage and adds the programs of the config last
+// applied.
 func (s *Server) createManager(ctx context.Context) error {
 	cfg := s.cfg.Load()
 	programs, err := s.createPrograms(cfg)

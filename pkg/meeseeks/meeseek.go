@@ -226,10 +226,6 @@ func (m *meeseek) Reload(
 	programs []program.Program,
 	deadline time.Duration,
 ) error {
-	if len(programs) == 0 {
-		return nil
-	}
-
 	newPrograms := map[string]program.Program{}
 	for _, prog := range programs {
 		newPrograms[prog.Name()] = prog
@@ -241,6 +237,9 @@ func (m *meeseek) Reload(
 	// Shutdown may already be waiting for m.wg, or have returned.
 	if m.shutdown {
 		return ErrShutdown
+	}
+	if len(programs) == 0 {
+		return nil
 	}
 
 	m.wg.Add(1)

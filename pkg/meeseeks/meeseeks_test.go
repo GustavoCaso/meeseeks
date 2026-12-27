@@ -1486,9 +1486,10 @@ func TestMeeseek_StartsNothingOnceShutdownBegins(t *testing.T) {
 		t.Helper()
 		reload := []program.Program{program.New("new", "echo")}
 		for name, err := range map[string]error{
-			"Run":      m.Run("old"),
-			"RunAsync": m.RunAsync("old"),
-			"Reload":   m.Reload(t.Context(), reload, time.Second),
+			"Run":                   m.Run("old"),
+			"RunAsync":              m.RunAsync("old"),
+			"Reload":                m.Reload(t.Context(), reload, time.Second),
+			"Reload of no programs": m.Reload(t.Context(), nil, time.Second),
 		} {
 			if !errors.Is(err, ErrShutdown) {
 				t.Errorf("%s() %s Shutdown error = %v, want %v", name, when, err, ErrShutdown)
