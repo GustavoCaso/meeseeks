@@ -101,7 +101,6 @@ func TestTaskIsRunning_StoppedTask(t *testing.T) {
 	name := "meeseeks-test-" + strconv.Itoa(os.Getpid())
 	schtasks := func(args ...string) string {
 		t.Helper()
-		//nolint:gosec // the arguments are controlled by the test
 		output, err := exec.CommandContext(t.Context(), "schtasks", args...).CombinedOutput()
 		if err != nil {
 			t.Fatalf("schtasks %v: %v, output: %s", args, err, output)
@@ -110,7 +109,6 @@ func TestTaskIsRunning_StoppedTask(t *testing.T) {
 	}
 	schtasks("/create", "/tn", name, "/tr", "cmd /c exit", "/sc", "ONCE", "/st", "00:00", "/f")
 	t.Cleanup(func() {
-		//nolint:gosec // the name is controlled by the test
 		_ = exec.Command("schtasks", "/delete", "/tn", name, "/f").Run()
 	})
 
