@@ -24,7 +24,9 @@ type RunRecord struct {
 	// State is the final state: finished, error or cancelled.
 	State program.ProcessState
 	// ExitCode is nil if no process started or its exit status is unknown. It is
-	// -1 if a signal ended the process.
+	// -1 if a signal ended the process (Unix only). On Windows a stopped process
+	// reports its exit status instead; check State (program.StateCancelled) to
+	// tell portably whether a failed run was terminated.
 	ExitCode *int
 	// Interrupted means the run failed because a stop, reload or exit cut it
 	// short, so it is neither a success nor a failure.
