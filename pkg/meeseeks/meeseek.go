@@ -151,7 +151,8 @@ type meeseek struct {
 	programs     map[string]program.Program // Unified storage for all programs
 	supervisions map[string][]*supervision  // Active launches of each program
 	executions   map[string]*executionTrack // execution tracking for each program
-	wg           *sync.WaitGroup
+	active       int                        // Active launches; guarded by mu
+	idle         chan struct{}              // Closed when active drops to 0; nil when active == 0; guarded by mu
 	mu           sync.RWMutex
 	shutdown     bool // Set by Shutdown, which is final
 	logger       logger.Logger
@@ -168,7 +169,6 @@ type meeseek struct {
 // The returned instance is ready to have programs added and can be started.
 func New(opts ...Option) Meeseek {
 	m := &meeseek{
-		wg:           &sync.WaitGroup{},
 		programs:     make(map[string]program.Program),
 		supervisions: make(map[string][]*supervision),
 		executions:   make(map[string]*executionTrack),
@@ -234,16 +234,13 @@ func (m *meeseek) Reload(
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	// Shutdown may already be waiting for m.wg, or have returned.
+	// Shutdown may already be waiting for active launches, or have returned.
 	if m.shutdown {
 		return ErrShutdown
 	}
 	if len(programs) == 0 {
 		return nil
 	}
-
-	m.wg.Add(1)
-	defer m.wg.Done()
 
 	next := make(map[string]program.Program, len(newPrograms))
 	var replaced []program.Program
@@ -303,9 +300,9 @@ func (m *meeseek) Start(ctx context.Context) {
 func (m *meeseek) launchLocked(ctx context.Context, programs []program.Program) {
 	for _, p := range programs {
 		launch := m.superviseLocked(ctx, p.Name())
-		m.wg.Add(1)
+		m.addActiveLocked()
 		go func(prog program.Program) {
-			defer m.wg.Done()
+			defer m.doneActive()
 			defer m.release(prog.Name(), launch)
 			m.runProgram(launch, prog)
 		}(p)
@@ -338,7 +335,7 @@ func (m *meeseek) RunAsync(programName string) error {
 
 func (m *meeseek) runByName(programName string, async bool) error {
 	m.mu.Lock()
-	// Shutdown may already be waiting for m.wg, or have returned.
+	// Shutdown may already be waiting for active launches, or have returned.
 	if m.shutdown {
 		m.mu.Unlock()
 		return ErrShutdown
@@ -357,11 +354,11 @@ func (m *meeseek) runByName(programName string, async bool) error {
 
 	launch := m.superviseLocked(context.Background(), programName)
 	// Counted like scheduled launches, so Shutdown waits for manual runs too.
-	m.wg.Add(1)
+	m.addActiveLocked()
 	m.mu.Unlock()
 
 	run := func() {
-		defer m.wg.Done()
+		defer m.doneActive()
 		defer m.release(programName, launch)
 		m.runOneTimeProgram(launch, prog)
 	}
@@ -376,18 +373,45 @@ func (m *meeseek) runByName(programName string, async bool) error {
 }
 
 func (m *meeseek) Wait(ctx context.Context) error {
-	done := make(chan struct{})
-	go func() {
-		m.wg.Wait()
-		close(done)
-	}()
+	ch := m.idleChan()
+	if ch == nil {
+		return nil
+	}
 
 	select {
 	case <-ctx.Done():
 		return errors.New("context cancelled while waiting for programs to finalize")
-	case <-done:
+	case <-ch:
 		return nil
 	}
+}
+
+// addActiveLocked registers an active launch. Callers must hold m.mu.
+func (m *meeseek) addActiveLocked() {
+	if m.active == 0 {
+		m.idle = make(chan struct{})
+	}
+	m.active++
+}
+
+// doneActive marks an active launch as finished.
+func (m *meeseek) doneActive() {
+	m.mu.Lock()
+	m.active--
+	if m.active == 0 {
+		close(m.idle)
+		m.idle = nil
+	}
+	m.mu.Unlock()
+}
+
+// idleChan returns a channel closed when all currently active launches finish,
+// or nil if none are active.
+func (m *meeseek) idleChan() <-chan struct{} {
+	m.mu.RLock()
+	ch := m.idle
+	m.mu.RUnlock()
+	return ch
 }
 
 func (m *meeseek) SubscribeLogs(
@@ -460,8 +484,10 @@ func (m *meeseek) Shutdown(timeout time.Duration) error {
 	// that started just as the stop arrived or one running its callback. Every
 	// such run is cancelled above and escalates to SIGKILL, so waiting here
 	// ends, and the caller knows nothing it launched is still running.
-	// Runs are recorded before they leave the wait group.
-	m.wg.Wait()
+	// Runs are recorded before their active count is decremented.
+	if ch := m.idleChan(); ch != nil {
+		<-ch
+	}
 
 	return err
 }
