@@ -440,3 +440,165 @@ func TestMeeseekShutdown_StopsProgramsConcurrently(t *testing.T) {
 		t.Fatalf("Shutdown took %s for %d programs, want under %s", elapsed, programs, limit)
 	}
 }
+
+func TestMeeseekWait_ConcurrentReloadRace(t *testing.T) {
+	t.Parallel()
+
+	m := New()
+	shutdownOnCleanup(t, m)
+
+	ctx := t.Context()
+	waitCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	// Wait with nothing active must return immediately.
+	if err := m.Wait(waitCtx); err != nil {
+		t.Fatalf("Wait() with no active programs error = %v", err)
+	}
+
+	stopWaiters := make(chan struct{})
+	waitErrs := make(chan error, 4)
+	doneWaiters := make(chan struct{})
+
+	// Multiple concurrent Wait callers repeatedly waiting while Reload launches
+	// and replaces fast programs.
+	const waiters = 4
+	for range waiters {
+		go func() {
+			defer func() {
+				doneWaiters <- struct{}{}
+			}()
+			for {
+				select {
+				case <-stopWaiters:
+					return
+				default:
+				}
+				if err := m.Wait(waitCtx); err != nil {
+					waitErrs <- err
+					return
+				}
+			}
+		}()
+	}
+
+	for i := range 200 {
+		prog := program.New(fmt.Sprintf("job-%d", i), "true")
+		if err := m.Reload(ctx, []program.Program{prog}, time.Second); err != nil {
+			t.Fatalf("Reload() %d error = %v", i, err)
+		}
+	}
+
+	close(stopWaiters)
+	for range waiters {
+		<-doneWaiters
+	}
+
+	close(waitErrs)
+	for err := range waitErrs {
+		t.Fatalf("Wait() error = %v", err)
+	}
+
+	if err := m.Wait(waitCtx); err != nil {
+		t.Fatalf("final Wait() error = %v", err)
+	}
+}
+
+func TestMeeseekWait_ConcurrentRunAsyncRace(t *testing.T) {
+	t.Parallel()
+
+	m := New()
+	shutdownOnCleanup(t, m)
+
+	prog := program.New("quick", "true")
+	if err := m.AddProgram(prog); err != nil {
+		t.Fatalf("AddProgram() error = %v", err)
+	}
+
+	ctx := t.Context()
+	waitCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	stopWaiters := make(chan struct{})
+	waitErrs := make(chan error, 4)
+	doneWaiters := make(chan struct{})
+
+	const waiters = 4
+	for range waiters {
+		go func() {
+			defer func() {
+				doneWaiters <- struct{}{}
+			}()
+			for {
+				select {
+				case <-stopWaiters:
+					return
+				default:
+				}
+				if err := m.Wait(waitCtx); err != nil {
+					waitErrs <- err
+					return
+				}
+			}
+		}()
+	}
+
+	for range 100 {
+		_ = m.RunAsync("quick")
+		if err := m.Wait(waitCtx); err != nil {
+			t.Fatalf("Wait() error = %v", err)
+		}
+	}
+
+	close(stopWaiters)
+	for range waiters {
+		<-doneWaiters
+	}
+
+	close(waitErrs)
+	for err := range waitErrs {
+		t.Fatalf("Wait() error = %v", err)
+	}
+}
+
+func TestMeeseekWait_MultipleWaitersAndConcurrentShutdown(t *testing.T) {
+	t.Parallel()
+
+	runs := filepath.Join(t.TempDir(), "runs")
+	m := New()
+	if err := m.AddProgram(recordingProgram("sleeper", runs)); err != nil {
+		t.Fatalf("AddProgram() error = %v", err)
+	}
+
+	m.Start(t.Context())
+	waitForRuns(t, runs, 1)
+
+	// Multiple concurrent Wait callers must all unblock when Shutdown completes.
+	const callers = 3
+	waitDone := make(chan error, callers)
+	for range callers {
+		go func() {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			waitDone <- m.Wait(ctx)
+		}()
+	}
+
+	shutdownDone := make(chan error, 2)
+	for range 2 {
+		go func() {
+			shutdownDone <- m.Shutdown(2 * time.Second)
+		}()
+	}
+
+	for range 2 {
+		if err := <-shutdownDone; err != nil {
+			t.Fatalf("Shutdown() error = %v", err)
+		}
+	}
+	for range callers {
+		if err := <-waitDone; err != nil {
+			t.Fatalf("Wait() error = %v", err)
+		}
+	}
+}
