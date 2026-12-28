@@ -74,7 +74,10 @@ type ProcessUsage struct {
 
 // ExitMetrics describes a completed process.
 type ExitMetrics struct {
-	// ExitCode is -1 if the process was terminated by a signal.
+	// ExitCode is -1 if the process was terminated by a signal (Unix only). On
+	// Windows a stopped process reports its exit status instead; check the run
+	// state (StateCancelled) to tell portably whether a failed run was
+	// terminated.
 	ExitCode  int           `json:"exit_code"`
 	StartedAt time.Time     `json:"started_at"`
 	Duration  time.Duration `json:"duration_ns"`
