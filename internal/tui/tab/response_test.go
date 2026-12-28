@@ -19,18 +19,16 @@ import (
 func newTestAPIClient(t *testing.T, handler http.HandlerFunc) *api.Client {
 	t.Helper()
 
-	var dir string
+	baseDir := "/tmp"
 	if runtime.GOOS == "windows" {
-		dir = t.TempDir()
-	} else {
-		var err error
-		//nolint:usetesting // Keep Unix socket path short for macOS 104-byte limit.
-		dir, err = os.MkdirTemp("/tmp", "msk-tui-*")
-		if err != nil {
-			t.Fatalf("failed to create temp dir: %v", err)
-		}
-		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+		baseDir = ""
 	}
+	//nolint:usetesting // Keep Unix socket path short for macOS (104-byte) and Windows (108-byte) limits.
+	dir, err := os.MkdirTemp(baseDir, "msk-tui-*")
+	if err != nil {
+		t.Fatalf("failed to create temp dir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 
 	sockPath := filepath.Join(dir, "test.sock")
 	listener, err := net.Listen("unix", sockPath)
