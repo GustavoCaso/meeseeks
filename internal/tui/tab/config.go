@@ -343,8 +343,7 @@ func (c *Config) saveConfig() tea.Cmd {
 
 		// Trigger daemon reload
 		ctx := context.Background()
-		_, err := c.client.Reload(ctx, "5s")
-		if err != nil {
+		if err := responseError(c.client.Reload(ctx, "5s")); err != nil {
 			return configSavedMsg{
 				Success: false,
 				Error:   fmt.Sprintf("reload failed: %v", err),

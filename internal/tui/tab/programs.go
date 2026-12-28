@@ -583,8 +583,7 @@ func (p *Programs) statusIndicator(state string) string {
 func (p *Programs) startProgram(name string) tea.Cmd {
 	return func() tea.Msg {
 		ctx := context.Background()
-		_, err := p.client.RunProgram(ctx, name, true)
-		if err != nil {
+		if err := responseError(p.client.RunProgram(ctx, name, true)); err != nil {
 			return messages.SetStatusBarMsg{
 				Err: err,
 			}
@@ -598,8 +597,7 @@ func (p *Programs) startProgram(name string) tea.Cmd {
 func (p *Programs) stopProgram(name string) tea.Cmd {
 	return func() tea.Msg {
 		ctx := context.Background()
-		_, err := p.client.Stop(ctx, name, "5s")
-		if err != nil {
+		if err := responseError(p.client.Stop(ctx, name, "5s")); err != nil {
 			return messages.SetStatusBarMsg{
 				Err: err,
 			}
@@ -614,8 +612,7 @@ func (p *Programs) restartProgram(name string) tea.Cmd {
 	return func() tea.Msg {
 		ctx := context.Background()
 		// Stop first
-		_, err := p.client.Stop(ctx, name, "5s")
-		if err != nil {
+		if err := responseError(p.client.Stop(ctx, name, "5s")); err != nil {
 			return messages.SetStatusBarMsg{
 				Err: err,
 			}
@@ -625,8 +622,7 @@ func (p *Programs) restartProgram(name string) tea.Cmd {
 		time.Sleep(100 * time.Millisecond)
 
 		// Then start
-		_, err = p.client.RunProgram(ctx, name, true)
-		if err != nil {
+		if err := responseError(p.client.RunProgram(ctx, name, true)); err != nil {
 			return messages.SetStatusBarMsg{
 				Err: err,
 			}
