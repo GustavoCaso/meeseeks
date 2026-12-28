@@ -1194,7 +1194,9 @@ func (p *program) forcekill() error {
 	err := p.group.kill()
 	p.cmdLock.Unlock()
 	p.dataLock.Lock()
-	p.state = StateError
+	if p.state == StateRunning {
+		p.state = StateError
+	}
 	p.dataLock.Unlock()
 
 	if err != nil {
