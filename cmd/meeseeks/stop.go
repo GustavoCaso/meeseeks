@@ -16,11 +16,12 @@ func stopCommand(args []string, _ *logger.Logger) error {
 	timeout := fs.String(
 		"timeout",
 		"5s",
-		"Timeout to wait for program to exit. If exceeded and error is trigerred and the program is force kill",
+		"Time to wait for the program to exit. If exceeded, the program is killed and an error is returned",
 	)
 	fs.Usage = func() {
-		fmt.Fprintf(os.Stderr, "Usage: meeseeks stop [options] [program_name]\n\n")
-		fmt.Fprintf(os.Stderr, "Stop running programs\n")
+		fmt.Fprintf(os.Stderr, "Usage: meeseeks stop [options] <program_name>\n\n")
+		fmt.Fprintf(os.Stderr, "Stop a specific program\n")
+		fmt.Fprintf(os.Stderr, "Options:\n")
 		fs.PrintDefaults()
 	}
 
