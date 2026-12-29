@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -68,14 +69,31 @@ func readPidFile(pidFile string) (int, error) {
 }
 
 // lastLogLineSince returns the last line added to the daemon log after offset,
-// which is the error message when the daemon fails during startup.
+// which is the error message when the daemon fails during startup. The log is
+// never rotated, so only the bytes after offset are read instead of the whole
+// file.
 func lastLogLineSince(offset int64) string {
-	data, err := os.ReadFile(getLogFilePath())
-	if err != nil || offset > int64(len(data)) {
+	file, err := os.Open(getLogFilePath())
+	if err != nil {
+		return "unknown error"
+	}
+	defer func() { _ = file.Close() }()
+
+	info, err := file.Stat()
+	if err != nil || offset > info.Size() {
 		return "unknown error"
 	}
 
-	lines := strings.Split(strings.TrimSpace(string(data[offset:])), "\n")
+	if _, err = file.Seek(offset, io.SeekStart); err != nil {
+		return "unknown error"
+	}
+
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return "unknown error"
+	}
+
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
 	return strings.TrimPrefix(lines[len(lines)-1], "Error: ")
 }
 

@@ -62,7 +62,7 @@ func New(
 
 		shutdownRequested: make(chan struct{}),
 
-		processes: newProcessRegistry(sockPath+".processes", logger),
+		processes: newProcessRegistry(registryPath(sockPath), logger),
 	}
 
 	cfg, err := config.LoadConfig(configPath)

@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	// detachedStartTimeout bounds how long start -d waits for the daemon, which
-	// may first need to stop programs left by a crash within their kill grace.
+	// detachedStartTimeout bounds how long start -d waits for the daemon on top
+	// of the time stopping the programs left by a crash can take.
 	detachedStartTimeout = time.Minute
 	// detachedPollInterval is how often start -d checks the daemon's progress.
 	detachedPollInterval = 20 * time.Millisecond
@@ -73,7 +73,7 @@ func (c *cmd) startDetached() error {
 		close(exited)
 	}()
 
-	if err := c.waitForDaemon(cmd.Process.Pid, exited, logOffset); err != nil {
+	if err := c.waitForDaemon(cmd.Process.Pid, exited, logOffset, c.startTimeout()); err != nil {
 		return err
 	}
 
@@ -82,13 +82,27 @@ func (c *cmd) startDetached() error {
 	return nil
 }
 
+// startTimeout returns how long start -d waits for the daemon. A daemon that
+// follows a crash first stops the programs the old one left behind, each
+// within its own kill_grace, so that time is added to the base timeout.
+// Otherwise a large kill_grace makes start -d report a failure while the
+// daemon keeps starting in the background.
+func (c *cmd) startTimeout() time.Duration {
+	return detachedStartTimeout + server.OrphanStopBudget(c.socketPath)
+}
+
 // waitForDaemon blocks until the daemon reports it is serving. The daemon
 // writes its own PID only after it holds the instance lock and is listening, so
 // a matching PID file cannot come from a different, already running daemon.
-func (c *cmd) waitForDaemon(pid int, exited <-chan struct{}, logOffset int64) error {
+func (c *cmd) waitForDaemon(
+	pid int,
+	exited <-chan struct{},
+	logOffset int64,
+	timeout time.Duration,
+) error {
 	ticker := time.NewTicker(detachedPollInterval)
 	defer ticker.Stop()
-	timeout := time.After(detachedStartTimeout)
+	timeoutChan := time.After(timeout)
 
 	for {
 		if running, err := readPidFile(c.pidFile); err == nil && running == pid {
@@ -102,10 +116,10 @@ func (c *cmd) waitForDaemon(pid int, exited <-chan struct{}, logOffset int64) er
 				lastLogLineSince(logOffset),
 				getLogFilePath(),
 			)
-		case <-timeout:
+		case <-timeoutChan:
 			return fmt.Errorf(
 				"meeseeks did not become ready within %s (log: %s)",
-				detachedStartTimeout,
+				timeout,
 				getLogFilePath(),
 			)
 		case <-ticker.C:
