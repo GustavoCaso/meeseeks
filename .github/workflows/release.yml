@@ -34,7 +34,10 @@ jobs:
 
   # Desktop app, built on a native runner per OS and attached to the release
   # GoReleaser just created. Only macOS for now; add matrix entries for more OSes.
+  # Disabled until the app is ready to release. Remove the `if` to ship it, and
+  # restore the download instructions in the README.
   gui:
+    if: false
     name: gui (${{ matrix.platform }})
     needs: goreleaser
     strategy:

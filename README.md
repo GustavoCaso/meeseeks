@@ -16,7 +16,7 @@ A simple and lightweight process manager for Go applications. Meeseeks can be us
 - **Process Management**: Start, stop, and monitor multiple processes
 - **Daemon Mode**: Run processes in the background with Docker Compose-like commands
 - **Auto-Start at Login**: Cross-platform service management for macOS, Linux, and Windows
-- **Configuration Files**: YAML and JSON support
+- **Configuration File**: One YAML file, reloaded without restarting unchanged programs
 - **Scheduled Execution**: Run processes at intervals
 - **Automatic Retries**: Configurable retry count and delay for failed processes
 - **Execution Deadlines**: Kill programs that exceed a configured duration
@@ -48,7 +48,7 @@ brew install --cask gustavocaso/tap/meeseeks
 **Debian / Ubuntu**
 
 ```bash
-VERSION=0.2.3 FILE=meeseeks_${VERSION}_$(dpkg --print-architecture).deb
+VERSION=0.2.4 FILE=meeseeks_${VERSION}_$(dpkg --print-architecture).deb
 URL=https://github.com/GustavoCaso/meeseeks/releases/download/v$VERSION
 curl -fLO "$URL/$FILE" -fLO "$URL/checksums.txt"
 grep " $FILE\$" checksums.txt | sha256sum -c && sudo apt install "./$FILE"
@@ -57,7 +57,7 @@ grep " $FILE\$" checksums.txt | sha256sum -c && sudo apt install "./$FILE"
 **Fedora / RHEL**
 
 ```bash
-VERSION=0.2.3 FILE=meeseeks-${VERSION}-1.$(uname -m).rpm
+VERSION=0.2.4 FILE=meeseeks-${VERSION}-1.$(uname -m).rpm
 URL=https://github.com/GustavoCaso/meeseeks/releases/download/v$VERSION
 curl -fLO "$URL/$FILE" -fLO "$URL/checksums.txt"
 grep " $FILE\$" checksums.txt | sha256sum -c && sudo dnf install "./$FILE"
@@ -71,7 +71,7 @@ For other distributions, installs without root, or containers. Use `arm64`
 in place of `amd64` on ARM.
 
 ```bash
-VERSION=0.2.3 FILE=meeseeks_v${VERSION}_linux-amd64
+VERSION=0.2.4 FILE=meeseeks_v${VERSION}_linux-amd64
 URL=https://github.com/GustavoCaso/meeseeks/releases/download/v$VERSION
 curl -fLO "$URL/$FILE" -fLO "$URL/checksums.txt"
 grep " $FILE\$" checksums.txt | sha256sum -c && install -Dm755 "$FILE" ~/.local/bin/meeseeks
@@ -83,7 +83,7 @@ stays the same.
 **Windows (PowerShell)**
 
 ```powershell
-$Version = "0.3.0"; $File = "meeseeks_v${Version}_windows-amd64.exe"
+$Version = "0.2.4"; $File = "meeseeks_v${Version}_windows-amd64.exe"
 $Url = "https://github.com/GustavoCaso/meeseeks/releases/download/v$Version"
 $Dir = "$env:LOCALAPPDATA\Programs\meeseeks"
 New-Item -ItemType Directory -Force $Dir | Out-Null
@@ -105,26 +105,18 @@ go install github.com/GustavoCaso/meeseeks/cmd/meeseeks@latest
 
 ### Desktop app (macOS)
 
-Each release also ships `Meeseeks.app`, a menu bar client for the daemon, as
-one universal build for Apple silicon and Intel Macs (macOS 12 or later).
+`Meeseeks.app` is a menu bar client for the daemon. It is not part of the
+releases yet, so build it from a clone of this repository. You need macOS 12 or
+later, Go and the Xcode command line tools:
+
+```bash
+make gui-install   # builds a universal Meeseeks.app into ~/Applications
+```
+
 Install the CLI too: the app talks to its daemon. The app uses
 `MEESEEKS_CONFIG_DIR` when it is set; otherwise it uses the directory saved in
 the launch agent by `meeseeks start-at-login enable`, then `~/.config/meeseeks`.
-
-```bash
-VERSION=0.3.0 FILE=meeseeks-gui_v${VERSION}_darwin-universal.zip
-URL=https://github.com/GustavoCaso/meeseeks/releases/download/v$VERSION
-curl -fLO "$URL/$FILE" -fLO "$URL/$FILE.sha256"
-shasum -a 256 -c "$FILE.sha256" && ditto -x -k "$FILE" /Applications
-xattr -dr com.apple.quarantine /Applications/Meeseeks.app
-```
-
-The app is not signed with an Apple Developer ID or notarized yet. macOS
-quarantines files downloaded with a browser, and Gatekeeper then refuses to
-open the app ("Meeseeks.app is damaged" or "cannot be opened"). The `xattr`
-line removes the quarantine flag; run it after every install or upgrade. If
-you downloaded the zip in a browser, unzip it, move `Meeseeks.app` to
-`/Applications`, and run the same `xattr` command.
+Remove the app with `make gui-uninstall`.
 
 ### As a Go Package
 
@@ -141,8 +133,9 @@ package main
 
 import (
     "context"
+    "fmt"
     "time"
-    
+
     "github.com/GustavoCaso/meeseeks/pkg/meeseeks"
     "github.com/GustavoCaso/meeseeks/pkg/program"
 )
@@ -154,12 +147,12 @@ func main() {
     // Add programs
     webServer := program.New("web-server", "python", 
         program.Args("-m", "http.server", "8080"),
-        program.BufferSizeLimit(3 * 1024 * 1024) // 3MB
+        program.BufferSizeLimit(3*1024*1024), // 3MB
     )
     
     healthCheck := program.New("health-check", "curl", 
-      program.Args("http://localhost:8080"),
-      program.Interval(30*time.Second)
+        program.Args("http://localhost:8080"),
+        program.Interval(30*time.Second),
     )
 
     m.AddProgram(webServer)
@@ -206,15 +199,15 @@ func main() {
     ctx, cancel := context.WithCancel(context.Background())
     defer cancel()
 
-    logCh := p.SubscribeLogs(ctx)
+    logCh := p.SubscribeLogs(ctx, true) // true also sends the output captured so far
 
     // Process logs in a separate goroutine
     go func() {
         for log := range logCh {
             if log.IsError {
-                fmt.Fprintf(os.Stderr, "[ERROR] %s", log.Content)
+                fmt.Fprintf(os.Stderr, "[ERROR] %s\n", log.Message)
             } else {
-                fmt.Fprintf(os.Stdout, "[OUTPUT] %s", log.Content)
+                fmt.Fprintf(os.Stdout, "[OUTPUT] %s\n", log.Message)
             }
         }
     }()
@@ -264,6 +257,8 @@ program.New("name", "command",
     program.KeepStdinOpen(),                // Keep stdin open
     program.Stdout(file),                   // Redirect stdout
     program.Stderr(file),                   // Redirect stderr
+    program.StdoutFile("/path/to/out.log"), // Redirect stdout to a file by path
+    program.StderrFile("/path/to/err.log"), // Redirect stderr to a file by path
     program.Stdin(reader),                  // Provide stdin input
     program.BufferSizeLimit(1024 * 1024),   // Limit output buffers (1MB)
     program.Interval(30*time.Second),       // Interval. Useful when used with meeseeks package
@@ -271,6 +266,8 @@ program.New("name", "command",
     program.RetryCount(3),                  // Retry up to 3 times on failure
     program.RetryDelay(5*time.Second),      // Wait 5 seconds between retries
     program.Deadline(5*time.Minute),        // Kill program if it runs longer than deadline
+    program.KillGrace(30*time.Second),      // Time between SIGTERM and SIGKILL
+    program.Async(),                        // Start returns without waiting for completion
     program.OnSuccess(&program.Callback{
       Command: "echo", 
       Args: []string{"success"},
@@ -337,7 +334,7 @@ meeseeks status -f json web-server # Status of a single program with json output
 - Usage is sampled shortly after launch and then every 3 seconds, so a run shorter than 250ms reports no CPU percentage or memory.
 - CPU and memory cover the program and the children in its process group (its Job Object on Windows). 100% CPU is one fully used core. Memory is resident memory, and pages shared between processes are counted once per process.
 - Usage is available on Linux, macOS and Windows.
-- The exit code is `-1` when a signal ended the process.
+- On Linux and macOS, the exit code is `-1` when a signal ended the process. Windows has no signals, so a stopped process reports its exit status there.
 
 `SUCCESS`, `FAILED` and `RETRIES` count every run of the program, including runs of earlier versions of its configuration. Each retry is a run of its own, so two failed runs followed by a successful one show 1 success, 2 failures and 2 retries. A run cut short by `stop`, `reload` or `exit` counts as neither a success nor a failure, but one that missed its deadline is a failure. With the [SQLite storage](#storage), the counts and the last exit survive a daemon restart.
 
@@ -355,17 +352,17 @@ meeseeks logs web-server
 meeseeks logs -f web-server # Get logs in real-time
 ```
 
-**Stop processes**:
+**Stop a program**:
 
 ```bash
-meeseeks stop web-server  # Stop specific program
-meeseeks stop             # Stop all programs
+meeseeks stop web-server               # Stop a program
+meeseeks stop -timeout 30s web-server  # Wait up to 30s before killing it (default 5s)
 ```
 
-**Stop meseesks process**:
+**Stop the daemon and all its programs**:
 
 ```bash
-meeseeks exit # Stop meeseeks process
+meeseeks exit
 ```
 
 **Launch interactive TUI**:
@@ -381,26 +378,25 @@ meeseeks tui
 
 <div align="center">
   <img src="https://raw.githubusercontent.com/GustavoCaso/meeseeks/refs/heads/main/images/tui_logs.png" alt="TUI Logs Tab" width="80%">
-  <p><em>Logs tab - View program output in real-time</em></p>
+  <p><em>Logs view - View program output in real-time</em></p>
 </div>
 
-The TUI provides four tabs:
+The TUI provides two tabs:
 - **Programs** - Detailed view with start/stop/restart controls and access to logs
 - **Config** - YAML editor with save and reload options
 
 Key bindings:
 - `Tab` / `Shift+Tab` - Switch tabs
-- `↑/↓`               - Navigate
-- `j/k`               - Scroll the process hierarchy when it does not fit
+- `↑/↓`               - Select a program
+- `s` / `x` / `r`     - Start, stop or restart the selected program
+- `l`                 - Show its logs. There, `/` searches, `f` follows and `Esc` goes back
+- `j/k`               - Scroll the logs, the config, or a process hierarchy that does not fit
+- `e` / `s`           - In the Config tab, edit (`Esc` ends editing), then save and reload
 - `q`                 - Quit
 
 **Desktop app (macOS)**
 
-The `gui/` directory contains a menu bar app that talks to the daemon. Install a release build (see [Installation](#desktop-app-macos)) or build it from source:
-
-```bash
-make gui-install   # builds a universal Meeseeks.app with wails3 into ~/Applications
-```
+The `gui/` directory contains a menu bar app that talks to the daemon. It is not released yet; see [Installation](#desktop-app-macos) to build it from source.
 
 - Live CPU and memory charts, the process tree and the last exit of every program
 - Start, stop, restart or run programs now, and follow their logs
@@ -451,11 +447,9 @@ Notes:
   binary to the `.deb`), run `meeseeks start-at-login disable` and then
   `enable` from the new binary.
 
-### File Formats
-
-Meeseeks supports both YAML and JSON configuration files. Format is automatically detected by file extension.
-
 ### Configuration Schema
+
+The configuration is always read from `${MEESEEKS_CONFIG_DIR}/config.yaml`.
 
 ```yaml
 storage:                                # Optional: Where run records are kept
