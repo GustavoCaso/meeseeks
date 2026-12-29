@@ -7,10 +7,44 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/GustavoCaso/meeseeks/internal/logger"
 	"github.com/GustavoCaso/meeseeks/pkg/program"
 )
+
+// registryPath returns the file that records the processes of a daemon using
+// sockPath.
+func registryPath(sockPath string) string {
+	return sockPath + ".processes"
+}
+
+// OrphanStopBudget reports how long stopping the processes left by a crashed
+// daemon can take. They stop in parallel and each one waits its own kill_grace
+// before SIGKILL, so the longest kill_grace bounds the wait.
+//
+// A registry that is missing, unreadable or corrupt has no budget: the daemon
+// reports such a failure itself, and the caller keeps its own timeout.
+func OrphanStopBudget(sockPath string) time.Duration {
+	data, err := os.ReadFile(registryPath(sockPath))
+	if err != nil {
+		return 0
+	}
+
+	var processes []program.ProcessIdentity
+	if err = json.Unmarshal(data, &processes); err != nil {
+		return 0
+	}
+
+	var budget time.Duration
+	for _, id := range processes {
+		if id.KillGrace > budget {
+			budget = id.KillGrace
+		}
+	}
+
+	return budget
+}
 
 // processRegistry records running program processes on disk. After a crash the
 // file lists what the old daemon left behind, so the next daemon can stop those

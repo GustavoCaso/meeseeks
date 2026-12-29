@@ -81,3 +81,44 @@ func TestPathFunctions(t *testing.T) {
 		}
 	})
 }
+
+//nolint:tparallel // the test uses Setenv
+func TestLastLogLineSince(t *testing.T) {
+	t.Run("reports unknown error when the log is missing", func(t *testing.T) {
+		t.Setenv("MEESEEKS_CONFIG_DIR", t.TempDir())
+
+		if got := lastLogLineSince(0); got != "unknown error" {
+			t.Fatalf("Expected %q, got %q", "unknown error", got)
+		}
+	})
+
+	t.Run("returns the last line written after the offset", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Setenv("MEESEEKS_CONFIG_DIR", dir)
+
+		logPath := filepath.Join(dir, "meeseeks.log")
+		previous := "old daemon line\n"
+		added := "starting\nError: failed to create socket\n"
+		if err := os.WriteFile(logPath, []byte(previous+added), 0600); err != nil {
+			t.Fatalf("Failed to write log: %v", err)
+		}
+
+		if got := lastLogLineSince(int64(len(previous))); got != "failed to create socket" {
+			t.Fatalf("Expected %q, got %q", "failed to create socket", got)
+		}
+	})
+
+	t.Run("reports unknown error when the offset is past the end", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Setenv("MEESEEKS_CONFIG_DIR", dir)
+
+		logPath := filepath.Join(dir, "meeseeks.log")
+		if err := os.WriteFile(logPath, []byte("line\n"), 0600); err != nil {
+			t.Fatalf("Failed to write log: %v", err)
+		}
+
+		if got := lastLogLineSince(1024); got != "unknown error" {
+			t.Fatalf("Expected %q, got %q", "unknown error", got)
+		}
+	})
+}
