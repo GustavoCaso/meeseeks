@@ -504,8 +504,8 @@ func (m *meeseek) superviseLocked(ctx context.Context, programName string) *supe
 	return launch
 }
 
-// release removes a finished launch. A stop or reload may already have removed
-// it, and a newer launch under the same name must be left in place.
+// release removes a finished launch. A newer launch under the same name must be
+// left in place.
 func (m *meeseek) release(programName string, launch *supervision) {
 	launch.cancel()
 
@@ -523,13 +523,17 @@ func (m *meeseek) release(programName string, launch *supervision) {
 }
 
 // beginStopLocked prevents further runs of a program and returns its launches
-// so they can be cancelled after shutdown. Callers must hold m.mu.
+// so they can be cancelled after shutdown. The launches stay registered until
+// they are released, so a reload can still mark one that is ending as replaced.
+// Callers must hold m.mu.
 func (m *meeseek) beginStopLocked(programName string) []*supervision {
-	launches := m.supervisions[programName]
-	delete(m.supervisions, programName)
+	// Copied, because release edits the registered slice in place.
+	launches := slices.Clone(m.supervisions[programName])
 
 	for _, launch := range launches {
-		close(launch.stop)
+		if !isClosed(launch.stop) {
+			close(launch.stop)
+		}
 	}
 	return launches
 }
