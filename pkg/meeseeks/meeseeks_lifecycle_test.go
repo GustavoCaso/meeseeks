@@ -602,3 +602,64 @@ func TestMeeseekWait_MultipleWaitersAndConcurrentShutdown(t *testing.T) {
 		}
 	}
 }
+
+// heldRun is a program whose run ends only when released, even after a stop.
+type heldRun struct {
+	program.Program
+
+	started chan struct{}
+	release chan struct{}
+}
+
+func (p *heldRun) Run(context.Context) (program.RunResult, error) {
+	close(p.started)
+	<-p.release
+	return program.RunResult{State: program.StateCancelled}, nil
+}
+
+func TestMeeseekReload_StoppedRunDoesNotScheduleItsReplacement(t *testing.T) {
+	t.Parallel()
+
+	old := &heldRun{
+		Program: program.New("job", "echo"),
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	m := New().(*meeseek)
+	if err := m.AddProgram(old); err != nil {
+		t.Fatalf("AddProgram() error = %v", err)
+	}
+	t.Cleanup(func() { _ = m.Shutdown(time.Second) })
+	m.Start(t.Context())
+	<-old.started
+
+	if err := m.Stop("job", time.Second); err != nil {
+		t.Fatalf("Stop() error = %v", err)
+	}
+	// The replacement waits out its initial delay, so it has not run either.
+	replacement := program.New("job", "echo",
+		program.Interval(time.Hour), program.InitialDelay(time.Hour))
+	if err := m.Reload(t.Context(), []program.Program{replacement}, time.Second); err != nil {
+		t.Fatalf("Reload() error = %v", err)
+	}
+	close(old.release)
+
+	// Only the replacement's launch is left once the old one has ended.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		m.mu.RLock()
+		active := m.active
+		m.mu.RUnlock()
+		if active == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d launches active, want 1", active)
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	if lastRunAt, _ := m.lastRunAt("job"); !lastRunAt.IsZero() {
+		t.Fatalf("the replaced run set the replacement's last run to %s", lastRunAt)
+	}
+}
