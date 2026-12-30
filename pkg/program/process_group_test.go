@@ -483,7 +483,10 @@ func TestPipes_DrainWaitsForInFlightWrite(t *testing.T) {
 	<-writer.entered
 
 	returned := make(chan bool, 1)
-	go func() { returned <- p.drain(10*time.Millisecond, nil) }()
+	go func() {
+		drained, _ := p.drain(10*time.Millisecond, nil)
+		returned <- drained
+	}()
 
 	select {
 	case <-returned:
@@ -500,6 +503,27 @@ func TestPipes_DrainWaitsForInFlightWrite(t *testing.T) {
 	}
 	if _, err := p.outGate.Write([]byte("late")); !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatalf("late Write() error = %v, want %v", err, io.ErrClosedPipe)
+	}
+}
+
+func TestProgram_BlockedWriterDoesNotKeepRunFromFinishing(t *testing.T) {
+	t.Parallel()
+
+	writer := &slowWriter{entered: make(chan struct{}), release: make(chan struct{})}
+	t.Cleanup(func() { close(writer.release) })
+	p := New("blocked-writer", "echo", Args("hello"), Stdout(writer), KillGrace(0), Async())
+
+	done, err := p.Start(t.Context())
+	if err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	<-writer.entered
+
+	// One margin for the output to drain and one for the blocked write.
+	waitDone(t, done, 2*waitDelayMargin+3*time.Second)
+
+	if p.State() != StateFinished {
+		t.Fatalf("State() = %s, want finished", StateToString[p.State()])
 	}
 }
 

@@ -210,35 +210,58 @@ type program struct {
 }
 
 // waitDelayMargin is how long a run keeps waiting for inherited pipes after the
-// grace period before closing them.
+// grace period before closing them, and then for each blocked output writer.
 const waitDelayMargin = 5 * time.Second
 
 // maxLogEntryBytes is the largest single log entry.
 const maxLogEntryBytes = 64 * 1024
 
 // gatedWriter lets a run end without a copy goroutine writing to the caller's
-// writer afterwards. close waits for an in-flight write and rejects later ones,
-// even if the goroutine stays blocked in a read that Close cannot interrupt.
+// writer afterwards. close rejects later writes, even if the goroutine stays
+// blocked in a read that Close cannot interrupt, and waits for an in-flight one.
+// Only one goroutine writes to it.
 type gatedWriter struct {
-	mu     sync.Mutex
-	w      io.Writer
-	closed bool
+	mu       sync.Mutex
+	w        io.Writer
+	closed   bool
+	inFlight chan struct{} // Closed when the latest write returns; nil before the first
 }
 
 func (g *gatedWriter) Write(data []byte) (int, error) {
 	g.mu.Lock()
-	defer g.mu.Unlock()
-
 	if g.closed {
+		g.mu.Unlock()
 		return 0, io.ErrClosedPipe
 	}
+	finished := make(chan struct{})
+	g.inFlight = finished
+	g.mu.Unlock()
+
+	defer close(finished)
 	return g.w.Write(data)
 }
 
-func (g *gatedWriter) close() {
+// close reports whether no write is in flight anymore. A caller's writer that
+// is still blocked after limit is given up on, because nothing can interrupt it.
+func (g *gatedWriter) close(limit time.Duration) bool {
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	g.closed = true
+	inFlight := g.inFlight
+	g.mu.Unlock()
+
+	if inFlight == nil {
+		return true
+	}
+
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+
+	select {
+	case <-inFlight:
+		return true
+	case <-timer.C:
+		return false
+	}
 }
 
 // pipes connects a program to its output and input. The process gets real OS
@@ -371,14 +394,15 @@ func (p *pipes) firstCopyError() error {
 }
 
 // drain waits for output to reach EOF, up to limit or until stop closes. It
-// reports whether all output was read. On false, a process still holds a pipe,
-// so the parent's ends are closed and the writers are gated. That waits for any
-// in-flight write, so no caller's writer is touched after the run ends.
-func (p *pipes) drain(limit time.Duration, stop <-chan struct{}) bool {
+// first reports whether all output was read. If not, a process still holds a pipe or
+// a caller's writer is slow, so the parent's ends are closed and the writers are
+// gated. That waits for an in-flight write, so no caller's writer is touched
+// after the run ends. It then reports whether a write was still blocked anyway.
+func (p *pipes) drain(limit time.Duration, stop <-chan struct{}) (bool, bool) {
 	timer := time.NewTimer(limit)
 	defer timer.Stop()
 
-	drained := false
+	drained, blocked := false, false
 	select {
 	case <-p.outputDone:
 		drained = true
@@ -392,10 +416,11 @@ func (p *pipes) drain(limit time.Duration, stop <-chan struct{}) bool {
 		// Release a write blocked on the log pipe, whose reader may have stopped.
 		_ = p.outWriter.Close()
 		_ = p.errWriter.Close()
-		p.outGate.close()
-		p.errGate.close()
+		outReleased := p.outGate.close(waitDelayMargin)
+		errReleased := p.errGate.close(waitDelayMargin)
+		blocked = !outReleased || !errReleased
 	}
-	return drained
+	return drained, blocked
 }
 
 // closeFiles closes every OS pipe end. Ends that are already closed are ignored.
@@ -982,8 +1007,18 @@ func (p *program) monitorProcess(current *programRun) {
 	p.trackExited()
 
 	// A background process holding a pipe does not change the program's result.
-	if !p.pipes.drain(group.drainLimit(), group.drainEnd) && p.logger != nil {
-		p.logger.Warn("program exited but a descendant kept its output open", "program", p.name)
+	drained, blocked := p.pipes.drain(group.drainLimit(), group.drainEnd)
+	if p.logger != nil {
+		switch {
+		case blocked:
+			p.logger.Warn(
+				"program exited but its output writer is still blocked",
+				"program",
+				p.name,
+			)
+		case !drained:
+			p.logger.Warn("program exited but a descendant kept its output open", "program", p.name)
+		}
 	}
 	if err == nil {
 		err = p.pipes.firstCopyError()
