@@ -30,6 +30,10 @@ type Response struct {
 	Error   string `json:"error,omitempty"`
 }
 
+// maxEventBytes fits the longest log event: a 64 KiB log entry in which JSON
+// escapes every byte as six, plus the fields around it.
+const maxEventBytes = 6*64*1024 + 1024
+
 type Client struct {
 	sockPath string
 	client   *http.Client
@@ -130,6 +134,7 @@ func (c *Client) FollowLogs(
 		defer close(logLines)
 
 		scanner := bufio.NewScanner(resp.Body)
+		scanner.Buffer(nil, maxEventBytes)
 		for scanner.Scan() {
 			line := scanner.Bytes()
 			if len(line) == 0 {
