@@ -127,13 +127,7 @@ func (c *cmd) startForeground() error {
 		return fmt.Errorf("failed to write PID file: %w", err)
 	}
 
-	go func() {
-		c.logger.Info("Started meeseeks")
-
-		if waitErr := s.Wait(ctx); waitErr != nil {
-			c.logger.Warn("Wait completed with error", "error", waitErr)
-		}
-	}()
+	c.logger.Info("Started meeseeks")
 
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
