@@ -1240,9 +1240,9 @@ func TestMeeseekReload(t *testing.T) {
 				program.New("test5", "echo", program.Args("bar")),
 			},
 			expectedPrograms: []string{
-				"name: test3, command: ls, arguments: (-la)",
-				"name: test4, command: echo, arguments: (foo)",
-				"name: test5, command: echo, arguments: (bar)",
+				`name: test3, command: ls, arguments: ["-la"]`,
+				`name: test4, command: echo, arguments: ["foo"]`,
+				`name: test5, command: echo, arguments: ["bar"]`,
 			},
 			verifyStatisticsPreserved: true,
 			preservedProgramName:      "test3",
@@ -1253,7 +1253,7 @@ func TestMeeseekReload(t *testing.T) {
 				program.New("test1", "echo", program.Args("hello")),
 			},
 			reloadPrograms:            []program.Program{},
-			expectedPrograms:          []string{"name: test1, command: echo, arguments: (hello)"},
+			expectedPrograms:          []string{`name: test1, command: echo, arguments: ["hello"]`},
 			verifyStatisticsPreserved: true,
 			preservedProgramName:      "test1",
 		},
@@ -1263,7 +1263,7 @@ func TestMeeseekReload(t *testing.T) {
 			reloadPrograms: []program.Program{
 				program.New("test1", "echo", program.Args("hello")),
 			},
-			expectedPrograms:          []string{"name: test1, command: echo, arguments: (hello)"},
+			expectedPrograms:          []string{`name: test1, command: echo, arguments: ["hello"]`},
 			verifyStatisticsPreserved: false,
 		},
 		{
@@ -1291,8 +1291,8 @@ func TestMeeseekReload(t *testing.T) {
 				),
 			},
 			expectedPrograms: []string{
-				"name: interval1, command: echo, arguments: (test1), interval: 50ms",
-				"name: interval2, command: echo, arguments: (test2), interval: 100ms",
+				`name: interval1, command: echo, arguments: ["test1"], interval: 50ms`,
+				`name: interval2, command: echo, arguments: ["test2"], interval: 100ms`,
 			},
 			verifyStatisticsPreserved: true,
 			preservedProgramName:      "interval1",
@@ -1306,7 +1306,7 @@ func TestMeeseekReload(t *testing.T) {
 				program.New("prog1", "echo", program.Args("test"), program.Interval(interval100ms)),
 			},
 			expectedPrograms: []string{
-				"name: prog1, command: echo, arguments: (test), interval: 100ms",
+				`name: prog1, command: echo, arguments: ["test"], interval: 100ms`,
 			},
 			verifyStatisticsPreserved: true,
 			preservedProgramName:      "prog1",
@@ -1319,7 +1319,7 @@ func TestMeeseekReload(t *testing.T) {
 			reloadPrograms: []program.Program{
 				program.New("fast-program", "echo", program.Args("hello")),
 			},
-			expectedPrograms: []string{"name: fast-program, command: echo, arguments: (hello)"},
+			expectedPrograms: []string{`name: fast-program, command: echo, arguments: ["hello"]`},
 			shortTimeout:     true,
 		},
 	}
