@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf16"
 )
 
@@ -83,38 +84,54 @@ func TestWindowsService_Create_RendersTaskXML(t *testing.T) {
 }
 
 func TestTaskIsRunning(t *testing.T) {
-	t.Parallel()
-
-	const task = "\r\nFolder: \\\r\nHostName:      PC\r\nTaskName:      \\meeseeks\r\n" +
-		"Next Run Time: N/A\r\nStatus:        "
-	for state, want := range map[string]bool{"Running": true, "Ready": false} {
-		if got := taskIsRunning(
-			task + state + "\r\nRepeat: Stop If Still Running: Disabled\r\n",
-		); got != want {
-			t.Errorf("taskIsRunning() of a task with status %s = %t, want %t", state, got, want)
-		}
-	}
-}
-
-func TestTaskIsRunning_StoppedTask(t *testing.T) {
 	// A name of its own, so that the test never touches a real meeseeks task.
 	name := "meeseeks-test-" + strconv.Itoa(os.Getpid())
-	schtasks := func(args ...string) string {
+	schtasks := func(args ...string) {
 		t.Helper()
 		output, err := exec.CommandContext(t.Context(), "schtasks", args...).CombinedOutput()
 		if err != nil {
 			t.Fatalf("schtasks %v: %v, output: %s", args, err, output)
 		}
-		return string(output)
 	}
-	schtasks("/create", "/tn", name, "/tr", "cmd /c exit", "/sc", "ONCE", "/st", "00:00", "/f")
+	isRunning := func() bool {
+		t.Helper()
+		running, err := taskIsRunning(t.Context(), name)
+		if err != nil {
+			t.Fatalf("taskIsRunning() error = %v", err)
+		}
+		return running
+	}
+
+	if _, err := taskIsRunning(t.Context(), name); err == nil {
+		t.Fatal("taskIsRunning() of a missing task did not fail")
+	}
+
+	schtasks(
+		"/create",
+		"/tn",
+		name,
+		"/tr",
+		"ping -n 60 127.0.0.1",
+		"/sc",
+		"ONCE",
+		"/st",
+		"00:00",
+		"/f",
+	)
 	t.Cleanup(func() {
+		_ = exec.Command("schtasks", "/end", "/tn", name).Run()
 		_ = exec.Command("schtasks", "/delete", "/tn", name, "/f").Run()
 	})
+	if isRunning() {
+		t.Fatal("a task that never ran is reported as running")
+	}
 
-	output := schtasks("/query", "/tn", name, "/fo", "LIST", "/v")
-	if taskIsRunning(output) {
-		t.Fatalf("a task that never ran is reported as running, output:\n%s", output)
+	schtasks("/run", "/tn", name)
+	deadline := time.Now().Add(30 * time.Second)
+	for !isRunning() {
+		if time.Now().After(deadline) {
+			t.Fatal("a running task is not reported as running")
+		}
 	}
 }
 

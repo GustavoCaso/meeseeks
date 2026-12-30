@@ -163,8 +163,8 @@ func (d *windowsService) Status(ctx context.Context) (ServiceStatus, error) {
 	status := ServiceStatus{}
 
 	//nolint:gosec // the task name is controlled by us
-	query := exec.CommandContext(ctx, "schtasks", "/query", "/tn", taskName, "/fo", "LIST", "/v")
-	output, err := query.CombinedOutput()
+	query := exec.CommandContext(ctx, "schtasks", "/query", "/tn", taskName)
+	err := query.Run()
 	if err != nil {
 		if _, ok := err.(*exec.ExitError); ok {
 			// A non-zero exit means the task does not exist.
@@ -176,23 +176,37 @@ func (d *windowsService) Status(ctx context.Context) (ServiceStatus, error) {
 
 	status.Enabled = true
 
-	status.Running = taskIsRunning(string(output))
+	status.Running, err = taskIsRunning(ctx, taskName)
+	if err != nil {
+		return status, err
+	}
 	status.addLogs()
 
 	return status, nil
 }
 
-// taskIsRunning reports whether the output of "schtasks /query /fo LIST" says that
-// the task is running. Only the status counts, because the verbose output also has
-// a setting named "Stop If Still Running".
-func taskIsRunning(output string) bool {
-	for line := range strings.Lines(output) {
-		state, found := strings.CutPrefix(strings.TrimSpace(line), "Status:")
-		if found && strings.TrimSpace(state) == "Running" {
-			return true
-		}
+// taskIsRunning reports whether the scheduled task with the given name is running.
+// It asks PowerShell, because Windows translates the output of schtasks.
+func taskIsRunning(ctx context.Context, name string) (bool, error) {
+	//nolint:gosec // the task name is controlled by us
+	cmd := exec.CommandContext(
+		ctx,
+		"powershell",
+		"-NoProfile",
+		"-NonInteractive",
+		"-Command",
+		fmt.Sprintf(
+			`(Get-ScheduledTask -TaskPath '\' -TaskName '%s' -ErrorAction Stop).State.ToString()`,
+			name,
+		),
+	)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return false, fmt.Errorf(
+			"failed to read the state of the scheduled task: %w, output: %s", err, output,
+		)
 	}
-	return false
+	return strings.TrimSpace(string(output)) == "Running", nil
 }
 
 // getTaskXMLPath returns the path to the generated Task Scheduler XML file.
