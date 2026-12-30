@@ -630,9 +630,8 @@ func (p *program) Metrics() Metrics {
 }
 
 func (p *program) String() string {
-	s := fmt.Sprintf("name: %s, command: %s, arguments: (%s)", p.name,
-		p.command,
-		strings.Join(p.arguments, ", "))
+	// Lists are quoted, so that a reload can tell ["a, b"] from ["a", "b"].
+	s := fmt.Sprintf("name: %s, command: %s, arguments: %q", p.name, p.command, p.arguments)
 
 	if p.interval > 0 {
 		s += fmt.Sprintf(", interval: %s", p.interval)
@@ -659,7 +658,7 @@ func (p *program) String() string {
 	}
 
 	if len(p.customEnv) > 0 {
-		s += fmt.Sprintf(", env: (%s)", strings.Join(p.customEnv, ", "))
+		s += fmt.Sprintf(", env: %q", p.customEnv)
 	}
 
 	if p.stdoutFile != "" {
@@ -679,11 +678,11 @@ func (p *program) String() string {
 	}
 
 	if p.onSuccess != nil {
-		s += fmt.Sprintf(", success callback: %s %v", p.onSuccess.Command, p.onSuccess.Args)
+		s += fmt.Sprintf(", success callback: %s %q", p.onSuccess.Command, p.onSuccess.Args)
 	}
 
 	if p.onFailure != nil {
-		s += fmt.Sprintf(", failure callback: %s %v", p.onFailure.Command, p.onFailure.Args)
+		s += fmt.Sprintf(", failure callback: %s %q", p.onFailure.Command, p.onFailure.Args)
 	}
 
 	return s

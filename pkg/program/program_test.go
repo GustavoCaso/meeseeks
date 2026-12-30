@@ -1700,7 +1700,7 @@ func TestProgram_String(t *testing.T) {
 		}),
 	)
 
-	expected := "name: test, command: bash, arguments: (-c, echo hello), interval: 1s, initial delay: 1s, retry count: 3, retry delay: 1s, deadline: 1s, env: (FOO=bar), stdout file: /tmp/out.log, stderr file: /tmp/err.log, keep stdin open: true, buffer limit: 1024, success callback: echo [success], failure callback: echo [failed]"
+	expected := `name: test, command: bash, arguments: ["-c" "echo hello"], interval: 1s, initial delay: 1s, retry count: 3, retry delay: 1s, deadline: 1s, env: ["FOO=bar"], stdout file: /tmp/out.log, stderr file: /tmp/err.log, keep stdin open: true, buffer limit: 1024, success callback: echo ["success"], failure callback: echo ["failed"]`
 
 	if p.String() != expected {
 		t.Fatalf(
@@ -1708,6 +1708,30 @@ func TestProgram_String(t *testing.T) {
 			expected,
 			p.String(),
 		)
+	}
+}
+
+func TestProgram_StringKeepsListBoundaries(t *testing.T) {
+	t.Parallel()
+
+	options := map[string]func(list ...string) Option{
+		"arguments": Args,
+		"env":       Envs,
+		"success callback": func(list ...string) Option {
+			return OnSuccess(&Callback{Command: "echo", Args: list})
+		},
+		"failure callback": func(list ...string) Option {
+			return OnFailure(&Callback{Command: "echo", Args: list})
+		},
+	}
+	for name, option := range options {
+		for _, joined := range []string{"A=a, B=b", "A=a B=b", `A=a" "B=b`} {
+			one := New("test", "echo", option(joined)).String()
+			two := New("test", "echo", option("A=a", "B=b")).String()
+			if one == two {
+				t.Errorf("%s: %q and two entries have the same String(): %s", name, joined, one)
+			}
+		}
 	}
 }
 
