@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -1030,4 +1031,53 @@ func TestClient_DialUsesRequestContext(t *testing.T) {
 	if _, err = client.Statistics(staleCtx, ""); err == nil {
 		t.Fatalf("Statistics() with cancelled request context should fail")
 	}
+}
+
+func TestFollowLogs_LongLines(t *testing.T) {
+	t.Parallel()
+
+	const lineBytes = 100 * 1024
+	dir := shortTempDir(t)
+	sockPath := filepath.Join(dir, "meeseeks.sock")
+	// JSON escapes every "<" as six bytes.
+	config := writeConfig(t, dir, fmt.Sprintf(`programs:
+  - name: "long"
+    command: "sh"
+    args: ["-c", "head -c %d /dev/zero | tr '\\0' '<'; echo; echo end"]
+`, lineBytes))
+
+	s, err := New(sockPath, config, logger.New(), time.Millisecond)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	t.Cleanup(func() { _ = s.Stop() })
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err = s.Start(ctx); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+
+	logLines := make(chan []byte, 10)
+	if err = api.NewClient(sockPath).FollowLogs(ctx, "long", true, logLines); err != nil {
+		t.Fatalf("FollowLogs() error = %v", err)
+	}
+
+	received := 0
+	for line := range logLines {
+		var log struct {
+			Message string `json:"message"`
+		}
+		if err = json.Unmarshal(line, &log); err != nil {
+			t.Fatalf("Unmarshal() error = %v", err)
+		}
+		if log.Message == "end" {
+			if received != lineBytes {
+				t.Fatalf("received %d bytes of the long line, want %d", received, lineBytes)
+			}
+			return
+		}
+		received += len(log.Message)
+	}
+	t.Fatalf("the stream ended after %d bytes, before the last line", received)
 }
