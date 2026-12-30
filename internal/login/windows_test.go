@@ -5,8 +5,10 @@ package login
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"unicode/utf16"
 )
@@ -75,10 +77,41 @@ func TestWindowsService_Create_RendersTaskXML(t *testing.T) {
 		"<LogonTrigger>",
 		"<RestartOnFailure>",
 		execPath,
+		"MEESEEKS_CONFIG_DIR=" + testDir,
 	} {
 		if !strings.Contains(content, want) {
 			t.Errorf("task xml missing %q\n---\n%s", want, content)
 		}
+	}
+}
+
+func TestTaskArguments_PassConfigDirToMeeseeks(t *testing.T) {
+	t.Parallel()
+
+	dir := filepath.Join(t.TempDir(), "config & dir")
+	if err := os.MkdirAll(dir, 0750); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	// Stands in for meeseeks and prints what it was given.
+	script := filepath.Join(dir, "fake meeseeks.cmd")
+	if err := os.WriteFile(
+		script, []byte("@echo off\r\nset MEESEEKS_CONFIG_DIR\r\necho arg=%1\r\n"), 0600,
+	); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	cmd := exec.CommandContext(t.Context(), "cmd.exe")
+	// Set as is, like Task Scheduler does, because Go would escape the quotes.
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		CmdLine: "cmd.exe " + taskArguments(ServiceConfig{ExecutablePath: script, ConfigDir: dir}),
+	}
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("cmd error = %v, output: %s", err, output)
+	}
+	want := "MEESEEKS_CONFIG_DIR=" + dir + "\r\narg=start\r\n"
+	if string(output) != want {
+		t.Fatalf("output = %q, want %q", output, want)
 	}
 }
 

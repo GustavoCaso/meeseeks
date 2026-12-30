@@ -59,12 +59,23 @@ const taskXMLTemplate = `<?xml version="1.0" encoding="UTF-16"?>
   </Settings>
   <Actions>
     <Exec>
-      <Command>{{.ExecutablePath}}</Command>
-      <Arguments>start</Arguments>
+      <Command>cmd.exe</Command>
+      <Arguments>{{html (taskArguments .)}}</Arguments>
     </Exec>
   </Actions>
 </Task>
 `
+
+// taskArguments returns the cmd.exe arguments that start meeseeks. A task cannot
+// set environment variables itself, so cmd passes MEESEEKS_CONFIG_DIR on. With /s,
+// cmd removes only the outermost quotes, and the inner ones protect characters
+// such as & in the paths.
+func taskArguments(config ServiceConfig) string {
+	return fmt.Sprintf(
+		`/s /c "set "MEESEEKS_CONFIG_DIR=%s"&& "%s" start"`,
+		config.ConfigDir, config.ExecutablePath,
+	)
+}
 
 func (d *windowsService) Create(ctx context.Context, config ServiceConfig) (Defintion, error) {
 	taskPath := getTaskXMLPath()
@@ -93,7 +104,9 @@ func (d *windowsService) Create(ctx context.Context, config ServiceConfig) (Defi
 		return "", fmt.Errorf("failed to create config directory: %w", err)
 	}
 
-	tmpl, err := template.New("task").Parse(taskXMLTemplate)
+	tmpl, err := template.New("task").
+		Funcs(template.FuncMap{"taskArguments": taskArguments}).
+		Parse(taskXMLTemplate)
 	if err != nil {
 		return "", fmt.Errorf("failed to parse task template: %w", err)
 	}
