@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/GustavoCaso/meeseeks/pkg/logger"
 )
 
 func readPID(t *testing.T, path string) int {
@@ -506,12 +508,36 @@ func TestPipes_DrainWaitsForInFlightWrite(t *testing.T) {
 	}
 }
 
+// warnRecorder is a logger that keeps the warnings it gets.
+type warnRecorder struct {
+	logger.Logger
+
+	warnings chan string
+}
+
+func (r warnRecorder) Warn(msg string, _ ...any) { r.warnings <- msg }
+
+func requireWarning(t *testing.T, log warnRecorder, want string) {
+	t.Helper()
+
+	select {
+	case got := <-log.warnings:
+		if got != want {
+			t.Fatalf("warning = %q, want %q", got, want)
+		}
+	default:
+		t.Fatalf("no warning logged, want %q", want)
+	}
+}
+
 func TestProgram_BlockedWriterDoesNotKeepRunFromFinishing(t *testing.T) {
 	t.Parallel()
 
 	writer := &slowWriter{entered: make(chan struct{}), release: make(chan struct{})}
 	t.Cleanup(func() { close(writer.release) })
-	p := New("blocked-writer", "echo", Args("hello"), Stdout(writer), KillGrace(0), Async())
+	log := warnRecorder{warnings: make(chan string, 1)}
+	p := New("blocked-writer", "echo",
+		Args("hello"), Stdout(writer), KillGrace(0), Async(), Logger(log))
 
 	done, err := p.Start(t.Context())
 	if err != nil {
@@ -521,6 +547,7 @@ func TestProgram_BlockedWriterDoesNotKeepRunFromFinishing(t *testing.T) {
 
 	// One margin for the output to drain and one for the blocked write.
 	waitDone(t, done, 2*waitDelayMargin+3*time.Second)
+	requireWarning(t, log, "program exited but its output writer is still blocked")
 
 	if p.State() != StateFinished {
 		t.Fatalf("State() = %s, want finished", StateToString[p.State()])
@@ -531,11 +558,13 @@ func TestProcessGroup_NaturalExitDoesNotHangOnInheritedPipe(t *testing.T) {
 	t.Parallel()
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
 
+	log := warnRecorder{warnings: make(chan string, 1)}
 	p := New("natural-exit", "bash",
 		Args("-c", `sleep 300 & echo $! > "$PID_FILE"; exit 0`),
 		Envs("PID_FILE="+pidFile),
 		KillGrace(0),
 		Async(),
+		Logger(log),
 	)
 
 	done, err := p.Start(t.Context())
@@ -545,6 +574,7 @@ func TestProcessGroup_NaturalExitDoesNotHangOnInheritedPipe(t *testing.T) {
 	pid := readPID(t, pidFile)
 
 	waitDone(t, done, waitDelayMargin+3*time.Second)
+	requireWarning(t, log, "program exited but a descendant kept its output open")
 
 	if p.State() != StateFinished {
 		t.Fatalf("State() = %s, want finished", StateToString[p.State()])
