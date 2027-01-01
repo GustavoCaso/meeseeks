@@ -3,6 +3,8 @@
 package login
 
 import (
+	"encoding/xml"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -82,6 +84,21 @@ func TestWindowsService_Create_RendersTaskXML(t *testing.T) {
 		if !strings.Contains(content, want) {
 			t.Errorf("task xml missing %q\n---\n%s", want, content)
 		}
+	}
+
+	// The && and quotes in the arguments must survive as XML.
+	var task struct {
+		Command   string `xml:"Actions>Exec>Command"`
+		Arguments string `xml:"Actions>Exec>Arguments"`
+	}
+	decoder := xml.NewDecoder(strings.NewReader(content))
+	// The declaration says UTF-16, but content is already decoded.
+	decoder.CharsetReader = func(_ string, input io.Reader) (io.Reader, error) { return input, nil }
+	if err = decoder.Decode(&task); err != nil {
+		t.Fatalf("task xml is not valid: %v\n---\n%s", err, content)
+	}
+	if want := taskArguments(config); task.Command != "cmd.exe" || task.Arguments != want {
+		t.Errorf("task runs %q %q, want cmd.exe %q", task.Command, task.Arguments, want)
 	}
 }
 
