@@ -4,4 +4,4 @@
 
 **Considered Options**: the Registry Run key or the Startup folder on Windows (the logon task is auditable, can restart on failure and opens no console); supporting init systems other than systemd (refused with a clear error instead); always restarting the daemon.
 
-**Consequences**: moving or reinstalling the binary to another path silently breaks auto-start, so installs need a fixed path (ADR-0021). Existing installs must `disable` and re-`enable` to pick up service file changes.
+**Consequences**: moving or reinstalling the binary to another path silently breaks auto-start, so installs need a fixed path (ADR-0021). A Windows task cannot set environment variables, so it runs `meeseeks` through `cmd.exe`, which sets `MEESEEKS_CONFIG_DIR` first. Existing installs must `disable` and re-`enable` to pick up service file changes.
